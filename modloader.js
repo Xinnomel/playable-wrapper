@@ -195,6 +195,7 @@
     },
     storage: storageFor(id),
     session, game, save, presence,
+    ...(id === 'speedrun' && { exportRun: (run) => host.invoke('speedrun:export', run) }),
     ui: { message: show },
     log: (...a) => console.log('[mod:' + id + ']', ...a),
   });
@@ -225,10 +226,14 @@
     saveKeys(); syncKeys();
     return first + ' = ' + r.name;
   }, 'rebind a key');
-  core('mods', (args) => {
+  core('mods', async (args) => {
     const sub = (args[0] || '').toLowerCase();
     if (!sub || sub === 'list') {
       return S.mods.map((m) => m.id + (m.enabled ? '' : ' (off' + (m.reason && m.reason !== 'disabled' ? ': ' + m.reason : '') + ')')).join(' · ') || 'no mods';
+    }
+    if (sub === 'folder' && args.length === 1) {
+      const result = await host.invoke('mods:folder');
+      return result?.error ? result : 'Opened the mods folder';
     }
     if ((sub === 'enable' || sub === 'disable') && args[1]) {
       const m = S.mods.find((x) => x.id === args[1]);
@@ -236,8 +241,8 @@
       host.send('mods:config', { id: m.id, enabled: sub === 'enable' });
       return m.id + ' ' + sub + 'd - restart to apply';
     }
-    return { error: 'usage: /mods [list | enable <id> | disable <id>]' };
-  }, 'list, enable or disable mods');
+    return { error: 'usage: /mods [list | folder | enable <id> | disable <id>]' };
+  }, 'list, open the folder, enable or disable mods');
 
   // Full reset (game + save + practice mode): F9, rebindable. Only where it is allowed: a throwaway session with commands on.
   if (flags.has('commands') && flags.has('no-save')) {

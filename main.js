@@ -1,4 +1,4 @@
-const { app, BrowserWindow, protocol, session, Menu, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, protocol, session, Menu, ipcMain, dialog, shell } = require('electron');
 const { Client: RPCClient } = require('@xhayper/discord-rpc');
 const fs = require('fs');
 const path = require('path');
@@ -210,6 +210,40 @@ app.whenReady().then(() => {
   ipcMain.on('game:reset', (e, opts) => { if (fromGame(e)) doReset(opts || {}); });
   ipcMain.on('game:quit', (e) => { if (fromGame(e)) app.quit(); });
   ipcMain.on('presence:set', (e, a) => { if (fromGame(e)) setPresence(a); });
+  const fromGamePage = (e) => fromGame(e) && e.senderFrame?.url === 'game://app/index.html';
+  ipcMain.handle('mods:folder', async (e) => {
+    if (!fromGamePage(e)) return { error: 'Mods folder is only available in the game.' };
+    const folder = userFile('mods');
+    try {
+      await fs.promises.mkdir(folder, { recursive: true });
+      const error = await shell.openPath(folder);
+      if (!error) return {};
+    } catch (err) {
+      console.warn('Could not open mods folder:', err.message);
+    }
+    return { error: 'Could not open the mods folder.' };
+  });
+  ipcMain.handle('speedrun:export', async (e, run) => {
+    if (!fromGamePage(e) || !flags.has('speedrun') ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(run?.date) ||
+        typeof run.summary !== 'string' || !run.summary || run.summary.length > 16000) {
+      return { error: 'Run summary is unavailable.' };
+    }
+    const filename = 'sunny-bay-run-' + run.date.replaceAll(':', '-') + '.txt';
+    try {
+      const { canceled, filePath } = await dialog.showSaveDialog(win, {
+        title: 'Export run summary',
+        defaultPath: path.join(app.getPath('documents'), filename),
+        filters: [{ name: 'Text files', extensions: ['txt'] }],
+      });
+      if (canceled || !filePath) return {};
+      await fs.promises.writeFile(filePath, run.summary, 'utf8');
+      return { saved: true };
+    } catch (err) {
+      console.warn('Could not export run summary:', err.message);
+      return { error: 'Could not save run summary.' };
+    }
+  });
   ipcMain.on('mods:config', (e, m) => {
     if (!fromGame(e) || !m || typeof m.id !== 'string') return;
     const cfg = readJson(userFile('mods-config.json'), {});

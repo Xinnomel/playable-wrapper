@@ -22,6 +22,17 @@ There is some documentation for JSModloader in [ModsREADME.md](mods/JSModloaderD
 | `--no-music` | Turns off music in the save automatically |
 | `--no-rpc` | Disables Discord RPC. Requires discord (JSMod) |
 
+## Speedruns and practice
+
+After finishing all 21 missions with `--speedrun`, press **F10** to save a text summary
+of your latest completed run. It includes split and segment times, time saved on each
+segment and cumulatively against your previous PB, total time saved, and your sum of best.
+The summary stays available after an F9 reset or app restart. Rebind it with
+`/keybind export <key>`.
+
+Use `/mission N [gear|all]` to practice in a throwaway session. Practice is included
+in the Speedrun mod. Use `/mods folder` to open the folder for your own mods.
+
 ## Windows installer
 
 Install the x64 setup executable from GitHub Releases. Place your local game files in

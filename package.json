@@ -1,10 +1,11 @@
 {
   "name": "playable-wrapper",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder"
+    "dist": "electron-builder",
+    "dist:win": "electron-builder --win nsis --x64 --publish never"
   },
   "devDependencies": {
     "electron": "^45.5.0",
@@ -18,19 +19,34 @@
       "icon": "build/icon.png"
     },
     "win": {
-      "target": [
-        "nsis",
-        "portable"
+      "target": "nsis",
+      "icon": "build/icon.png",
+      "publish": [
+        {
+          "provider": "github",
+          "owner": "Xinnomel",
+          "repo": "playable-wrapper",
+          "private": true
+        }
       ],
-      "icon": "build/icon.png"
+      "artifactName": "Sunny-Bay-Heroes-Setup-${version}.${ext}"
     },
-    "files": ["main.js", "preload.js", "modhost.js", "modloader.js", "ytgame-shim.js", "mods/**/*", "game/**/*"]
+    "files": [
+      "main.js",
+      "preload.js",
+      "modhost.js",
+      "modloader.js",
+      "ytgame-shim.js",
+      "mods/**/*",
+      "!game{,/**}"
+    ]
   },
   "allowScripts": {
     "electron@33.4.11": true,
     "electron-winstaller@5.4.0": true
   },
   "dependencies": {
-    "@xhayper/discord-rpc": "^1.5.1"
+    "@xhayper/discord-rpc": "^1.5.1",
+    "electron-updater": "^6.8.11"
   }
 }

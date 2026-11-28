@@ -1,22 +1,79 @@
 // ==SunnyMod==
 // @id           speedrun
-// @name         Speedrun timer
-// @version      1.0.0
+// @name         Speedrun
+// @version      1.1.0
 // @apiVersion   1
-// @description  Timer that starts on your first input, a split for every mission, stops at 21/21. Run with --speedrun.
+// @description  Timer, split summaries, personal bests, and mission practice.
 // @flag         --speedrun: --no-save, --no-music, --commands
 // ==/SunnyMod==
 
 // Speedrun timer + splits. Needs --speedrun (which also switches on --no-save, --no-music and --commands).
 //   first input starts the timer, every new mission in the save is a split, 21/21 stops it.
 //   keys (rebind with /keybind): timer F6 = back to waiting, pause F7, hide F8. (F9 = full reset is built in.)
-if (!api.flags.has('speedrun')) return;
+// /mission N [gear|all]: restart the game with missions 1..N-1 done.
+//   gear = what those missions would have unlocked, all = everything.
+// Only works in a throwaway session (--no-save, which --speedrun switches on), so a real save is never touched.
+const MISSIONS = 21;                              // missions in the game (m01..m21)
+const GEAR_KEYS = ['hasBat', 'hasBlaster', 'hasScooter', 'hasCar', 'hasSportsCar', 'hasHeli', 'hasBoat'];
+// What each mission hands out when you finish it (from playing the game)
+const UNLOCKS = { 1: 'hasCar', 2: 'hasScooter', 3: 'hasHeli', 4: 'hasBat', 7: 'hasBlaster', 12: 'hasSportsCar' };
+// Unlocks stored as a number in the save (1 = owned), not true/false
+const COUNTER_UNLOCKS = { 2: 'turbo' };
 
-if (api.session.get('practice')) return;        // practice mode hides the timer until a full reset
+// Takes the session's current save (or nothing) and marks missions 1..n-1 as done
+const buildSave = (raw, n, gear, all) => {
+  let outer, inner;
+  try { outer = JSON.parse(raw); inner = JSON.parse(outer.sunnybay_save_v1); } catch { outer = {}; inner = { version: 1 }; }
+  if (!outer || typeof outer !== 'object') outer = {};
+  if (!inner || typeof inner !== 'object') inner = { version: 1 };
+  inner.done = Array.from({ length: n - 1 }, (_, i) => 'm' + String(i + 1).padStart(2, '0'));
+  if (all) {                                                                    // everything, boat included
+    for (const k of GEAR_KEYS) inner[k] = true;
+    for (const k of Object.values(COUNTER_UNLOCKS)) inner[k] = Math.max(1, Number(inner[k]) || 0);
+  } else if (gear) {                                                            // only what missions 1..n-1 gave you
+    for (const [m, k] of Object.entries(UNLOCKS)) inner[k] = Number(m) < n;
+    for (const [m, k] of Object.entries(COUNTER_UNLOCKS)) {
+      inner[k] = Number(m) < n ? Math.max(1, Number(inner[k]) || 0) : 0;        // never lowers one you already have
+    }
+  }
+  outer.sunnybay_save_v1 = JSON.stringify(inner);
+  return JSON.stringify(outer);
+};
 
-const TOTAL = 21;                               // missions needed to finish the game
+api.commands.register('mission', (args) => {
+  if (!api.flags.has('no-save')) return { error: 'practice needs --no-save (or --speedrun)' };
+  const n = /^\d+$/.test(args[0] || '') ? parseInt(args[0], 10) : NaN;
+  if (!(n >= 1 && n <= MISSIONS)) return { error: 'usage: /mission 1-' + MISSIONS + ' [gear|all]' };
+  const opts = args.slice(1).map((s) => s.toLowerCase());
+  if (opts.includes('live')) return { error: "'live' was removed: the game doesn't re-read the save" };
+  const save = buildSave(api.game.getSaveRaw(), n, opts.includes('gear'), opts.includes('all'));
+  api.session.set('practice', true);              // other mods (the timer) stay hidden until a full reset
+  api.session.set('practiceMsg', 'practice: mission ' + n + ' (F9 resets)');
+  api.game.reset({ seed: save });
+}, 'restart at a mission: /mission 3 [gear|all]');
+
+if (api.session.get('practice')) {
+  api.onReady(() => {                             // the blue label, where the timer normally is
+    const p = document.createElement('div');
+    p.id = '__practice';
+    p.style.cssText = 'position:fixed;top:8px;left:8px;z-index:2147483647;padding:4px 10px;' +
+      'font:600 22px/1.2 ui-monospace,Menlo,Consolas,monospace;color:#60a5fa;' +
+      'background:rgba(0,0,0,.55);border-radius:6px;pointer-events:none;';
+    p.textContent = 'Practice';
+    document.body.appendChild(p);
+  });
+  window.addEventListener('load', () => {
+    const msg = api.session.get('practiceMsg');
+    if (msg) { api.ui.message(msg, 'ok'); api.session.set('practiceMsg', null); }
+  });
+}
+
+if (!api.flags.has('speedrun') || api.session.get('practice')) return;
+
 const DELTA_MS = 4000;                          // how long a split's delta stays on screen
 let PB = api.storage.get('pb', null);           // personal best { total, splits, date } or null
+let lastRun = api.storage.get('lastRun', null);
+const bestSegments = { ...api.storage.get('bestSegments', {}) };
 
 let state = 'idle';                             // idle -> running -> done
 let start = 0, pausedAt = null, endMs = 0;
@@ -35,6 +92,44 @@ const fmtDelta = (d) => {
   if (a < 60000) return sign + Math.floor(a / 1000) + '.' + pad(Math.floor(a % 1000), 3);
   return sign + fmt(a);
 };
+const segmentTimes = (runSplits = []) => new Map(runSplits.map(({ id, ms }, i) =>
+  [id, ms - (runSplits[i - 1]?.ms ?? 0)]));
+
+const updateBestSegments = (runSplits) => {
+  for (const [id, ms] of segmentTimes(runSplits)) {
+    if (Number.isFinite(ms) && ms >= 0 && (!Number.isFinite(bestSegments[id]) || ms < bestSegments[id])) {
+      bestSegments[id] = ms;
+    }
+  }
+};
+updateBestSegments(PB?.splits);
+
+const summarize = ({ date, total, splits: runSplits }, previousPB) => {
+  const previousSplits = new Map((previousPB?.splits ?? []).map(({ id, ms }) => [id, ms]));
+  const previousSegments = segmentTimes(previousPB?.splits);
+  const segments = segmentTimes(runSplits);
+  const saved = (reference, actual) => Number.isFinite(reference) ? fmtDelta(reference - actual) : '—';
+  const sumOfBest = Array.from({ length: MISSIONS }, (_, i) => bestSegments['m' + pad(i + 1, 2)]);
+  return [
+    'Sunny Bay Heroes — Speedrun summary',
+    'Finished: ' + date,
+    'Total time: ' + fmt(total),
+    'Previous PB: ' + (previousPB ? fmt(previousPB.total) : 'First recorded run'),
+    'Total time saved vs previous PB: ' + saved(previousPB?.total, total),
+    'Sum of best: ' + (sumOfBest.every(Number.isFinite)
+      ? fmt(sumOfBest.reduce((sum, ms) => sum + ms, 0)) : 'Unavailable'),
+    '',
+    'Positive time saved means faster than the previous PB.',
+    '',
+    'Mission | Split time | Segment time | Segment saved | Cumulative saved | Best segment',
+    ...runSplits.map(({ id, ms }) => [
+      id, fmt(ms), fmt(segments.get(id)), saved(previousSegments.get(id), segments.get(id)),
+      saved(previousSplits.get(id), ms), fmt(bestSegments[id]),
+    ].join(' | ')),
+    '',
+  ].join('\n');
+};
+
 const elapsed = () => state === 'idle' ? 0
   : state === 'done' ? endMs
   : (pausedAt ?? Date.now()) - start;
@@ -71,13 +166,19 @@ const finish = (ms) => {
   state = 'done';
   endMs = ms;
   clearTimeout(hideT);                                 // the final result stays up until you reset
+  const run = { total: ms, splits: splits.slice(), date: new Date().toISOString() };
+  updateBestSegments(run.splits);
+  const summary = summarize(run, PB);
+  lastRun = { date: run.date, summary };
+  api.storage.set('lastRun', lastRun);
+  api.storage.set('bestSegments', bestSegments);
   if (!PB || ms < PB.total) {                          // new personal best (or the first run)
     if (dl) {
       dl.textContent = (dl.textContent + ' PB!').trim();
       dl.style.color = '#facc15';
       dl.style.display = '';
     }
-    PB = { total: ms, splits: splits.slice(), date: new Date().toISOString() };
+    PB = run;
     api.storage.set('pb', PB);
   }
 };
@@ -89,13 +190,13 @@ api.events.on('save', (raw) => {
   try { done = JSON.parse(JSON.parse(raw).sunnybay_save_v1).done; } catch (e) { return; }
   if (!Array.isArray(done)) return;
   for (const id of done) {
-    if (seen.has(id)) continue;
+    if (!/^m(?:0[1-9]|1[0-9]|2[01])$/.test(id) || seen.has(id)) continue;
     seen.add(id);
     const ms = elapsed();
     splits.push({ id: id, ms: ms });
-    const ref = PB && PB.splits && PB.splits[splits.length - 1];
+    const ref = PB?.splits?.find((split) => split.id === id);
     if (ref) showDelta(ms - ref.ms);
-    if (seen.size >= TOTAL) { finish(ms); break; }
+    if (seen.size >= MISSIONS) { finish(ms); break; }
   }
 });
 
@@ -130,5 +231,24 @@ api.keys.register('hide', 'F8', {
   onDown(e) {
     if (e.repeat || !box) return;
     box.style.display = box.style.display === 'none' ? 'flex' : 'none';
+  },
+});
+
+let exporting = false;
+api.keys.register('export', 'F10', {
+  swallow: true,
+  async onDown(e) {
+    if (e.repeat || exporting) return;
+    if (!lastRun) return api.ui.message('Finish a run before exporting.', 'error');
+    exporting = true;
+    try {
+      const result = await api.exportRun(lastRun);
+      if (result?.error) api.ui.message(result.error, 'error');
+      else if (result?.saved) api.ui.message('Run summary saved.', 'ok');
+    } catch (err) {
+      api.ui.message('Could not export run summary.', 'error');
+    } finally {
+      exporting = false;
+    }
   },
 });

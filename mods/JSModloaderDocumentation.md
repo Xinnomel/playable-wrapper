@@ -48,6 +48,6 @@ and a `main.js`. If a file and a folder have the same id, the file wins.
 | `log(...)` | console, tagged with the mod id |
 
 Built-in key: `reset` (F9) does a full reset; it only exists with `--commands` and `--no-save`.
-Core commands: `/help`, `/keybind <action> <key> | list | defaults`, `/mods [list | enable id | disable id]`, `/quit`.
+Core commands: `/help`, `/keybind <action> <key> | list | defaults`, `/mods [list | folder | enable id | disable id]`, `/quit`.
 Mods can only talk to the app through this API (a fixed list of messages), but they run as ordinary page code,
 so only install mods you trust.

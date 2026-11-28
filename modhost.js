@@ -1,0 +1,146 @@
+// Finding, ordering and packaging mods (main process). No Electron needed, so it is easy to test.
+const fs = require('fs');
+const path = require('path');
+
+const API_VERSION = 1;
+const ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
+
+// A mod is either a single .js file with a header, or a folder with a mod.json (for mods that need extra files).
+//
+//   // ==SunnyMod==
+//   // @id           my-mod
+//   // @name         My mod
+//   // @version      1.0.0
+//   // @apiVersion   1
+//   // @description  What it does
+//   // @dependencies other-mod, another-mod
+//   // @flag         --my-flag: --no-save, --commands
+//   // ==/SunnyMod==
+const HEADER_RE = /\/\/\s*==SunnyMod==\s*\r?\n([\s\S]*?)\r?\n\s*\/\/\s*==\/SunnyMod==/;
+
+const parseHeader = (text) => {
+  const m = HEADER_RE.exec(text);
+  if (!m) return null;
+  const h = { flags: {} };
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = /^\s*\/\/\s*@(\w+)\s*(.*?)\s*$/.exec(line);
+    if (!kv) continue;
+    const key = kv[1], val = kv[2];
+    if (key === 'flag') {                                    // @flag --speedrun: --no-save, --no-music
+      const i = val.indexOf(':');
+      if (i < 1) continue;
+      const flag = val.slice(0, i).trim();
+      h.flags[flag] = (h.flags[flag] || []).concat(val.slice(i + 1).split(',').map((x) => x.trim()).filter(Boolean));
+    } else if (key === 'dependencies') h.dependencies = val.split(',').map((x) => x.trim()).filter(Boolean);
+    else if (key === 'apiVersion') h.apiVersion = Number(val);
+    else h[key] = val;
+  }
+  return h;
+};
+
+// Finds every mod in the given directories. Later directories override earlier ones with the same id;
+// inside one directory a single-file mod overrides a folder with the same id.
+const scanMods = (dirs, disabled = []) => {
+  const byId = new Map();
+  const finish = (mod) => {
+    if (mod.enabled) {
+      if (mod.badId) { mod.enabled = false; mod.reason = 'bad id'; }
+      else if (mod.manifest.apiVersion !== API_VERSION) { mod.enabled = false; mod.reason = 'needs API version ' + mod.manifest.apiVersion; }
+      else if (disabled.includes(mod.id)) { mod.enabled = false; mod.reason = 'disabled'; }
+    }
+    byId.set(mod.id, mod);
+  };
+  const base = (manifest, fallback, where) => {
+    const valid = typeof manifest.id === 'string' && ID_RE.test(manifest.id);
+    const id = valid ? manifest.id : fallback;
+    return { id, badId: !valid, name: manifest.name || id, version: manifest.version || '0', manifest, folder: where, code: '', enabled: true, reason: null };
+  };
+
+  for (const dir of dirs) {
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((n) => !n.startsWith('.')).sort(); } catch { continue; }
+    const folders = [], files = [];
+    for (const n of names) {
+      let st;
+      try { st = fs.statSync(path.join(dir, n)); } catch { continue; }
+      if (st.isDirectory()) folders.push(n); else if (/\.js$/i.test(n)) files.push(n);
+    }
+
+    for (const name of folders) {                            // folder mod: mod.json + main.js
+      const folder = path.join(dir, name);
+      let manifest;
+      try { manifest = JSON.parse(fs.readFileSync(path.join(folder, 'mod.json'), 'utf8')); } catch { continue; }
+      if (!manifest || typeof manifest !== 'object') continue;
+      const mod = base(manifest, name, folder);
+      try { mod.code = fs.readFileSync(path.join(folder, manifest.main || 'main.js'), 'utf8'); }
+      catch { mod.enabled = false; mod.reason = 'missing ' + (manifest.main || 'main.js'); }
+      finish(mod);
+    }
+
+    for (const name of files) {                              // single-file mod: header + code
+      const file = path.join(dir, name);
+      let text;
+      try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+      const header = parseHeader(text);
+      const fromName = name.replace(/\.js$/i, '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+      const manifest = Object.assign({ id: fromName }, header || {});
+      const mod = base(manifest, fromName || name, file);
+      mod.code = text;
+      if (!header) { mod.enabled = false; mod.reason = 'no // ==SunnyMod== header'; }
+      finish(mod);
+    }
+  }
+  return [...byId.values()];
+};
+
+// Drops mods whose dependencies are missing or off, then returns the rest in load order
+const orderMods = (mods) => {
+  const byId = new Map(mods.map((m) => [m.id, m]));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const m of mods) {
+      if (!m.enabled) continue;
+      for (const dep of m.manifest.dependencies || []) {
+        const d = byId.get(dep);
+        if (!d || !d.enabled) { m.enabled = false; m.reason = 'needs ' + dep; changed = true; break; }
+      }
+    }
+  }
+  const enabled = mods.filter((m) => m.enabled).sort((a, b) => a.id.localeCompare(b.id));
+  const done = new Set(), order = [];
+  let progress = true;
+  while (progress) {
+    progress = false;
+    for (const m of enabled) {
+      if (done.has(m.id)) continue;
+      if ((m.manifest.dependencies || []).every((d) => done.has(d))) { done.add(m.id); order.push(m); progress = true; }
+    }
+  }
+  for (const m of enabled) if (!done.has(m.id)) { m.enabled = false; m.reason = 'dependency cycle'; }
+  return order;
+};
+
+// A mod can say that one flag turns on others: "flags": { "--speedrun": ["--no-save"] }
+const expandFlags = (argvFlags, mods) => {
+  const flags = new Set(argvFlags);
+  const strip = (f) => String(f).replace(/^--/, '');
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const m of mods) {
+      for (const [flag, implied] of Object.entries(m.manifest.flags || {})) {
+        if (!flags.has(strip(flag))) continue;
+        for (const i of implied || []) if (!flags.has(strip(i))) { flags.add(strip(i)); changed = true; }
+      }
+    }
+  }
+  return flags;
+};
+
+// The <script> that runs one mod, inside its own function scope
+const modScript = (mod) =>
+  '<script>SunnyMods.load(' + JSON.stringify(mod.id) + ',function(api){\n' +
+  mod.code.replace(/<\/script/gi, '<\\/script') + '\n});</script>';
+
+module.exports = { scanMods, orderMods, expandFlags, modScript, parseHeader, API_VERSION };

@@ -1,0 +1,202 @@
+const { app, BrowserWindow, protocol, session, Menu, ipcMain } = require('electron');
+const { Client: RPCClient } = require('@xhayper/discord-rpc');
+const fs = require('fs');
+const path = require('path');
+const { scanMods, orderMods, expandFlags, modScript } = require('./modhost');
+
+const DISCORD_CLIENT_ID = '1575119186454118460';
+
+// Portable Windows build: keep saves next to the exe (harmless elsewhere)
+if (process.env.PORTABLE_EXECUTABLE_DIR) {
+  app.setPath('userData', path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'SaveData'));
+}
+
+const GAME_DIR = path.join(__dirname, 'game');
+const SHIM = fs.readFileSync(path.join(__dirname, 'ytgame-shim.js'), 'utf8');
+const LOADER = fs.readFileSync(path.join(__dirname, 'modloader.js'), 'utf8');
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript',
+  '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+  '.svg': 'image/svg+xml', '.webp': 'image/webp', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav', '.mp4': 'video/mp4', '.webm': 'video/webm', '.ttf': 'font/ttf',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.data': 'application/octet-stream',
+};
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'game', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+]);
+
+// ---- small file helpers (everything lives in the app's data folder) ----------
+const userFile = (name) => path.join(app.getPath('userData'), name);
+const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
+const writeJson = (file, data) => {
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(data, null, 2)); } catch {}
+};
+const forHtml = (value) => JSON.stringify(value).replace(/</g, '\\u003c');   // safe to put inside a <script>
+const isPlainKey = (k) => typeof k === 'string' && k !== '__proto__';
+
+app.whenReady().then(() => {
+  // ---- mods and launch flags --------------------------------------------------
+  const argvFlags = process.argv.filter((a) => a.startsWith('--')).map((a) => a.slice(2));
+  const modsConfig = readJson(userFile('mods-config.json'), {});
+  const disabledMods = Array.isArray(modsConfig.disabled) ? modsConfig.disabled : [];
+  const allMods = argvFlags.includes('no-mods')        // --no-mods: the game on its own
+    ? [] : scanMods([path.join(__dirname, 'mods'), userFile('mods')], disabledMods);
+  const modOrder = orderMods(allMods);
+  const flags = expandFlags(argvFlags, modOrder);       // mods can switch on other flags (--speedrun does)
+  const NO_SAVE = flags.has('no-save');
+  const NO_RPC = flags.has('no-rpc');
+
+  // ---- state that lives in the app, not in the game page -----------------------
+  const modStorage = {};
+  for (const m of modOrder) {
+    modStorage[m.id] = readJson(userFile('mods-data/' + m.id + '.json'), {});
+    if (m.id === 'speedrun' && !('pb' in modStorage[m.id])) {        // one-time import of the old PB file
+      const legacy = readJson(userFile('speedrun-pb.json'), null);
+      if (legacy) modStorage[m.id].pb = legacy;
+    }
+  }
+  let keybinds = {};
+  for (const [a, c] of Object.entries(readJson(userFile('keybinds.json'), {}))) if (isPlainKey(a) && typeof c === 'string' && c) keybinds[a] = c;
+  const sessionState = {};                              // survives reloads, cleared by a full reset
+  let pendingSeed = null;                               // save handed to the game on its next load
+  const hostKeys = { swallow: [], capture: false };     // keys the app keeps away from the game
+
+  // Our own menu, with no "Close Window" item, so Cmd/Ctrl+W can't close the game by accident.
+  // Quit (Cmd+Q), reload, DevTools and fullscreen are kept.
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : [{ label: 'File', submenu: [{ role: 'quit' }] }]),
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { label: 'Window', submenu: [{ role: 'minimize' }] },
+  ]));
+
+  // --no-save / --speedrun use a throwaway in-memory session
+  const ses = NO_SAVE ? session.fromPartition('nosave') : session.defaultSession;
+
+  ses.protocol.handle('game', (req) => {
+    let rel = decodeURIComponent(new URL(req.url).pathname);
+    if (rel === '/' || rel === '') rel = '/index.html';
+    const file = path.normalize(path.join(GAME_DIR, rel));
+    if (!file.startsWith(GAME_DIR)) return new Response('Forbidden', { status: 403 });
+    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) return new Response('Not found', { status: 404 });
+
+    const headers = {};
+    let ext = path.extname(file).toLowerCase();
+    let compressed = false;
+    // Unity builds: foo.wasm.br / foo.data.gz need Content-Encoding + the real type
+    if (ext === '.br' || ext === '.gz') {
+      headers['Content-Encoding'] = ext === '.br' ? 'br' : 'gzip';
+      ext = path.extname(file.slice(0, -ext.length)).toLowerCase();
+      compressed = true;
+    }
+    headers['Content-Type'] = MIME[ext] || 'application/octet-stream';
+
+    let body = fs.readFileSync(file);
+    if (ext === '.html' && !compressed) {
+      let html = body.toString('utf8')
+        // drop the hosted Playables SDK script, then inject the shim, the mod loader and every mod first
+        .replace(/<script[^>]*(ytgame|playables|youtube\.com\/game_api)[^>]*><\/script>/gi, '');
+      const data = {
+        flags: [...flags], session: sessionState, storage: modStorage, keys: keybinds,
+        mods: allMods.map((m) => ({ id: m.id, name: m.name, version: m.version, enabled: m.enabled, reason: m.reason })),
+      };
+      const tag = `<script>window.__SEED__=${forHtml(pendingSeed)};window.__SUNNY=${forHtml(data)};</script>` +
+        `<script>${SHIM}</script><script>${LOADER}</script>` + modOrder.map(modScript).join('');
+      html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + tag) : tag + html;
+      body = Buffer.from(html, 'utf8');
+    }
+    headers['Content-Length'] = String(body.length);
+    return new Response(body, { status: 200, headers });
+  });
+
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 720,
+    autoHideMenuBar: true,
+    webPreferences: { session: ses, preload: path.join(__dirname, 'preload.js') },
+  });
+
+  // ---- keys: the page tells us which keys to keep away from the game ------------
+  // Swallowed keys are handed to the page (the loader), so mods still get to react to them.
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.isAutoRepeat) return;
+    const hit = hostKeys.capture || hostKeys.swallow.some((s) =>
+      s.startsWith('code:') ? input.code === s.slice(5)
+        : s.startsWith('key:') ? input.key === s.slice(4) && !input.control && !input.meta && !input.alt
+          : false);
+    if (!hit) return;
+    event.preventDefault();
+    win.webContents.send('host:key', {
+      key: input.key, code: input.code, control: !!input.control, meta: !!input.meta, alt: !!input.alt, shift: !!input.shift,
+    });
+  });
+
+  // ---- game control ----------------------------------------------------------------
+  const doReset = async ({ full, seed } = {}) => {
+    if (!NO_SAVE) return;                               // never wipe a real save
+    hostKeys.swallow = []; hostKeys.capture = false;
+    if (full) { for (const k of Object.keys(sessionState)) delete sessionState[k]; pendingSeed = null; }
+    if (typeof seed === 'string' && seed) pendingSeed = seed;
+    await win.loadURL('about:blank');                   // stops the game rewriting its save on unload
+    await ses.clearStorageData();                       // wipes the in-memory session only
+    win.loadURL('game://app/index.html');
+  };
+
+  // ---- Discord presence: the app owns the connection, the discord mod supplies the text ----
+  let rpc = null, rpcReady = false, lastActivity = null;
+  const pushPresence = () => { if (rpcReady && lastActivity) rpc.user?.setActivity(lastActivity).catch(() => {}); };
+  const connectRpc = () => {
+    if (rpc || NO_RPC) return;
+    rpc = new RPCClient({ clientId: DISCORD_CLIENT_ID });
+    const login = () => rpc.login().catch(() => setTimeout(login, 30000));
+    rpc.on('ready', () => { rpcReady = true; pushPresence(); });
+    rpc.on('disconnected', () => { rpcReady = false; login(); });
+    login();
+  };
+  const setPresence = (a) => {
+    if (NO_RPC || !a || typeof a !== 'object') return;
+    lastActivity = {
+      details: String(a.details || ''), state: String(a.state || ''),
+      startTimestamp: a.startTimestamp ? new Date(a.startTimestamp) : undefined,
+      largeImageKey: a.largeImageKey ? String(a.largeImageKey) : undefined,
+    };
+    connectRpc();
+    pushPresence();
+  };
+
+  // ---- messages from the page (only from our own window) ---------------------------
+  const fromGame = (e) => e.sender === win.webContents;
+  ipcMain.on('storage:set', (e, m) => {
+    if (!fromGame(e) || !m || !isPlainKey(m.key) || !modStorage[m.mod]) return;
+    modStorage[m.mod][m.key] = m.value;
+    writeJson(userFile('mods-data/' + m.mod + '.json'), modStorage[m.mod]);
+  });
+  ipcMain.on('keys:config', (e, c) => {
+    if (!fromGame(e) || !c) return;
+    hostKeys.swallow = Array.isArray(c.swallow) ? c.swallow.filter((s) => typeof s === 'string') : [];
+    hostKeys.capture = !!c.capture;
+  });
+  ipcMain.on('keys:save', (e, map) => {
+    if (!fromGame(e) || !map || typeof map !== 'object') return;
+    keybinds = {};
+    for (const [a, c] of Object.entries(map)) if (isPlainKey(a) && typeof c === 'string' && c) keybinds[a] = c;
+    writeJson(userFile('keybinds.json'), keybinds);
+  });
+  ipcMain.on('session:set', (e, m) => { if (fromGame(e) && m && isPlainKey(m.key)) sessionState[m.key] = m.value; });
+  ipcMain.on('game:reset', (e, opts) => { if (fromGame(e)) doReset(opts || {}); });
+  ipcMain.on('game:quit', (e) => { if (fromGame(e)) app.quit(); });
+  ipcMain.on('presence:set', (e, a) => { if (fromGame(e)) setPresence(a); });
+  ipcMain.on('mods:config', (e, m) => {
+    if (!fromGame(e) || !m || typeof m.id !== 'string') return;
+    const cfg = readJson(userFile('mods-config.json'), {});
+    const off = new Set(Array.isArray(cfg.disabled) ? cfg.disabled : []);
+    if (m.enabled) off.delete(m.id); else off.add(m.id);
+    writeJson(userFile('mods-config.json'), { disabled: [...off] });
+  });
+
+  win.loadURL('game://app/index.html');
+});
+
+app.on('window-all-closed', () => app.quit());

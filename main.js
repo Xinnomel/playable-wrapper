@@ -1,4 +1,4 @@
-const { app, BrowserWindow, protocol, session, Menu, ipcMain } = require('electron');
+const { app, BrowserWindow, protocol, session, Menu, ipcMain, dialog } = require('electron');
 const { Client: RPCClient } = require('@xhayper/discord-rpc');
 const fs = require('fs');
 const path = require('path');
@@ -11,7 +11,6 @@ if (process.env.PORTABLE_EXECUTABLE_DIR) {
   app.setPath('userData', path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'SaveData'));
 }
 
-const GAME_DIR = path.join(__dirname, 'game');
 const SHIM = fs.readFileSync(path.join(__dirname, 'ytgame-shim.js'), 'utf8');
 const LOADER = fs.readFileSync(path.join(__dirname, 'modloader.js'), 'utf8');
 const MIME = {
@@ -36,6 +35,17 @@ const writeJson = (file, data) => {
 const forHtml = (value) => JSON.stringify(value).replace(/</g, '\\u003c');   // safe to put inside a <script>
 const isPlainKey = (k) => typeof k === 'string' && k !== '__proto__';
 
+function checkForWindowsUpdate(flags) {
+  if (!app.isPackaged || process.platform !== 'win32' || flags.has('speedrun') || flags.has('no-update')) return;
+  if (!process.env.GH_TOKEN && !process.env.GITHUB_TOKEN) return;
+
+  const { autoUpdater } = require('electron-updater');
+  autoUpdater.on('error', (error) => console.warn('Windows update failed:', error.message));
+  void autoUpdater.checkForUpdates().then((result) => result?.downloadPromise).catch(() => {
+    // electron-updater reports check and download failures through the error event.
+  });
+}
+
 app.whenReady().then(() => {
   // ---- mods and launch flags --------------------------------------------------
   const argvFlags = process.argv.filter((a) => a.startsWith('--')).map((a) => a.slice(2));
@@ -47,6 +57,18 @@ app.whenReady().then(() => {
   const flags = expandFlags(argvFlags, modOrder);       // mods can switch on other flags (--speedrun does)
   const NO_SAVE = flags.has('no-save');
   const NO_RPC = flags.has('no-rpc');
+
+  const userGameDir = userFile('game');
+  const gameDirs = app.isPackaged ? [userGameDir] : [userGameDir, path.join(__dirname, 'game')];
+  const gameDir = gameDirs.find((dir) => fs.existsSync(path.join(dir, 'index.html')));
+  if (!gameDir) {
+    dialog.showErrorBox('Sunny Bay Heroes game files needed',
+      `Put your local copy of the game in ${userGameDir} so that it contains index.html.`);
+    app.quit();
+    return;
+  }
+
+  checkForWindowsUpdate(flags);
 
   // ---- state that lives in the app, not in the game page -----------------------
   const modStorage = {};
@@ -78,8 +100,8 @@ app.whenReady().then(() => {
   ses.protocol.handle('game', (req) => {
     let rel = decodeURIComponent(new URL(req.url).pathname);
     if (rel === '/' || rel === '') rel = '/index.html';
-    const file = path.normalize(path.join(GAME_DIR, rel));
-    if (!file.startsWith(GAME_DIR)) return new Response('Forbidden', { status: 403 });
+    const file = path.normalize(path.join(gameDir, rel));
+    if (!file.startsWith(gameDir + path.sep)) return new Response('Forbidden', { status: 403 });
     if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) return new Response('Not found', { status: 404 });
 
     const headers = {};

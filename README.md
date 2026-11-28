@@ -21,3 +21,29 @@ There is some documentation for JSModloader in [ModsREADME.md](mods/JSModloaderD
 | `--no-save` | Temporarily restricts SBH's access to the save  |
 | `--no-music` | Turns off music in the save automatically |
 | `--no-rpc` | Disables Discord RPC. Requires discord (JSMod) |
+
+## Windows installer
+
+Install the x64 setup executable from GitHub Releases. Place your local game files in
+`%APPDATA%\Sunny Bay Heroes\game\` so that `index.html` is directly inside that folder.
+For a development launch, `game/` next to `package.json` also works.
+
+When moving from the portable build, close both apps before copying the old
+`SaveData\` contents into `%APPDATA%\Sunny Bay Heroes\`. Keep the portable copy as a backup.
+
+### Automatic updates
+
+The installed Windows app checks GitHub on startup, downloads available updates in
+the background, and applies them when you quit. `--no-update` and `--speedrun`
+skip the check. The repository is private, so on each Windows PC set a user
+environment variable named `GH_TOKEN` to a fine-grained GitHub token for
+`Xinnomel/playable-wrapper` with **Contents: Read-only**. Open the app after setting
+the variable. Store the token on the Windows PC and keep it out of source and release files.
+
+### Building and releasing
+
+Run `npm ci` and `npm run dist:win` on Windows to build locally. The Windows installer
+workflow can also be run manually to produce an artifact for testing. To publish a
+release, commit the desired version in both package files, then push a matching
+tag such as `v1.0.8`. The workflow checks the installer and publishes it with its
+update manifest and blockmap. Keep `game/` local when building and releasing.

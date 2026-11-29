@@ -21,6 +21,17 @@ Edit, replace, or remove files there, then restart the wrapper. Updates to the w
 leave your installed mods alone. You can share a mod update as a single `.js` file
 without building or releasing a new wrapper.*
 
+### Shaderpacks
+
+Copy `shader-loader.js` from the installed app’s `resources/optional-mods/`
+into the folder opened by `/mods folder`. Restart with `--commands`, run
+`/shaders folder`, and put your shaderpack ZIP in that directory without
+extracting it. Restart again to load it. Shaderpacks are distributed separately.
+
+`/shaders list` shows discovered packs. Use `/shaders use sunset` to restore
+Sunset’s defaults, `/shaders status` to check its settings, or `/shaders off`
+to turn off the effects for the current session.
+
 ### Startup arguments:
 
 | Argument | What it does |

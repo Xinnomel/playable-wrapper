@@ -34,6 +34,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not read app.asar.' }
           if ($asar -match '^[\\/]game([\\/]|$)') { throw 'app.asar contains game files.' }
           if (Test-Path dist/win-unpacked/resources/game) { throw 'resources contains game files.' }
+          if (!(Test-Path dist/win-unpacked/resources/optional-mods/shader-loader.js)) { throw 'Optional Shader Loader is missing.' }
+          if (Test-Path dist/win-unpacked/resources/starter-mods/shader-loader.js) { throw 'Shader Loader must be optional.' }
+          if (Get-ChildItem dist/win-unpacked/resources -Recurse -Filter Sunset.zip) { throw 'Sunset must be distributed separately.' }
           $feed = Get-Content dist/win-unpacked/resources/app-update.yml -Raw
           if ($feed -notmatch '(?m)^private: true\s*$') { throw 'Private update feed is missing.' }
           $installers = @(Get-ChildItem dist/*-Setup-*.exe)

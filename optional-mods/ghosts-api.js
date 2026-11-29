@@ -1,16 +1,21 @@
 // ==SunnyMod==
 // @id           ghosts-api
 // @name         Ghosts API
-// @version      1.0.4
+// @version      1.0.7
 // @apiVersion   1
 // @description  Samples local actors and renders collision-free ghosts for other mods.
 // ==/SunnyMod==
 
 const BUILD_HASH = '51565ebbc0fc821d0b0606f5a640587123fda7a5bd9cc8457add2db04c0c635f';
 const BUILD_LENGTH = 22394900;
-const HOOKS = new Map([[38265, 'replayPlayer'], [38703, 'replayCameraRig']]);
+const CAMERA_RIG_UPDATE = 38703;
+const SET_WORLD_POSITION = 979;
+const SET_WORLD_ROTATION = 1109;
+const HOOKS = new Map([[38265, 'replayPlayer'], [CAMERA_RIG_UPDATE, 'replayCameraRig']]);
 const FIELDS = { current: 36, nearby: 76, parked: 80, traffic: 84, jackable: 88 };
 const GETTERS = {
+  sunsetGetSun: 54029,
+  cinematicSetPosition: SET_WORLD_POSITION, cinematicSetRotation: SET_WORLD_ROTATION,
   replayTransform: 573, replayPosition: 641, replayRotation: 1099,
   replayMainCamera: 2543, replayProject: 43205,
   replaySharedMesh: 3604, replayVertices: 4532, replayTriangles: 13111,
@@ -53,6 +58,41 @@ function joinBytes(parts) {
   return output;
 }
 
+// Keep the follow rig's pose separate from the pose used to render freecam.
+function cameraOverrideCode(globals, beforeUpdate) {
+  const bytes = (...values) => Uint8Array.of(...values);
+  const get = (name) => joinBytes([bytes(0x23), encodeUint(globals.get(name))]);
+  const set = (name) => joinBytes([bytes(0x24), encodeUint(globals.get(name))]);
+  const call = (index) => joinBytes([bytes(0x10), encodeUint(index)]);
+  const pose = get('cinematicPose');
+  const transform = bytes(0x20, 16);
+  const constant = (value) => bytes(0x41, value);
+  const address = (offset) => offset ? joinBytes([pose, constant(offset), bytes(0x6a)]) : pose;
+  const restore = (offset, setter) => joinBytes([transform, address(offset), constant(0), call(setter)]);
+  const save = (offset, getter) => joinBytes([address(offset), transform, constant(0), call(getter)]);
+  const conditional = bytes(0x04, 0x40);
+  const end = bytes(0x0b);
+
+  return joinBytes([
+    pose, conditional,
+    // Local 16 is an existing i32 scratch local in this build.
+    bytes(0x20, 0, 0x28, 2, 20, 0x22, 16), conditional,
+    transform, bytes(0x28, 2, 8), conditional,
+    transform, constant(0), call(GETTERS.replayTransform), bytes(0x22, 16), conditional,
+    ...(beforeUpdate ? [
+      transform, get('cinematicStockTransform'), bytes(0x46), conditional,
+      restore(32, SET_WORLD_POSITION), restore(48, SET_WORLD_ROTATION), end,
+    ] : [
+      save(32, GETTERS.replayPosition), save(48, GETTERS.replayRotation),
+      transform, set('cinematicStockTransform'),
+      restore(0, SET_WORLD_POSITION), restore(16, SET_WORLD_ROTATION),
+      get('cinematicFrames'), constant(1), bytes(0x6a), set('cinematicFrames'),
+    ]),
+    end, end, end, end,
+    ...(beforeUpdate ? [constant(0), bytes(0x21, 16)] : []),
+  ]);
+}
+
 function instrument(bytes) {
   const cursor = { offset: 8 };
   const sections = [bytes.subarray(0, 8)];
@@ -71,7 +111,9 @@ function instrument(bytes) {
     } else if (id === 6) {
       const start = { offset: 0 };
       const count = readUint(body, start);
-      for (const name of HOOKS.values()) globals.set(name, count + globals.size);
+      for (const name of [...HOOKS.values(), 'cinematicPose', 'cinematicFrames', 'cinematicStockTransform']) {
+        globals.set(name, count + globals.size);
+      }
       const mutableI32Zero = Uint8Array.of(0x7f, 1, 0x41, 0, 0x0b);
       payload = joinBytes([
         encodeUint(count + globals.size), body.subarray(start.offset),
@@ -106,9 +148,13 @@ function instrument(bytes) {
           }
           // Save the existing 'this' argument in a dedicated global.
           const hook = joinBytes([Uint8Array.of(0x20, 0, 0x24), encodeUint(globals.get(name))]);
-          replacements.push(body.subarray(last, entry), encodeUint(length + hook.length),
-            body.subarray(start.offset, locals.offset), hook);
-          last = locals.offset;
+          const isCamera = i + imports === CAMERA_RIG_UPDATE;
+          const head = isCamera ? cameraOverrideCode(globals, true) : new Uint8Array();
+          const tail = isCamera ? cameraOverrideCode(globals, false) : new Uint8Array();
+          replacements.push(body.subarray(last, entry), encodeUint(length + hook.length + head.length + tail.length),
+            body.subarray(start.offset, locals.offset), hook, head, body.subarray(locals.offset, end - 1),
+            tail, body.subarray(end - 1, end));
+          last = end;
         }
         start.offset = end;
       }
@@ -940,6 +986,89 @@ function importLegacy({ models, walls }) {
   api.storage.set('legacy-replay-imported', true);
 }
 
+function createCameraOverride() {
+  if (!replay?.cinematicPose || !replay?.cinematicFrames) throw new Error(probeStatus);
+  if (replay.cinematicPose.value) throw new Error('The camera override is already in use.');
+  const rig = replay.replayCameraRig.value >>> 0;
+  const camera = rig && heapPointer(rig, 20);
+  if (!camera) throw new Error('Wait for the gameplay camera.');
+  const scratch = replay.ij(64);
+  if (!scratch) throw new Error('Could not allocate camera pose.');
+  let initial;
+  try {
+    initial = sampleTransform(camera, scratch);
+    if (!initial) throw new Error('Could not read the gameplay camera.');
+  } catch (err) {
+    replay.jj(scratch);
+    throw err;
+  }
+  let disposed = false;
+  const initialFrames = replay.cinematicFrames.value;
+  return {
+    initial,
+    write(position, rotation) {
+      if (disposed) return;
+      new Float32Array(replay.Vi.buffer, scratch, 8).set([...position, 0, ...rotation]);
+      replay.cinematicPose.value = scratch;
+    },
+    frames: () => (replay.cinematicFrames.value - initialFrames) >>> 0,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      try {
+        if (replay.cinematicPose.value !== scratch) return;
+        replay.cinematicPose.value = 0;
+        const stock = replay.cinematicStockTransform.value >>> 0;
+        replay.cinematicStockTransform.value = 0;
+        const rig = replay.replayCameraRig.value >>> 0;
+        const camera = rig && heapPointer(rig, 20);
+        if (stock && validUnityObject(camera) && replay.replayTransform(camera, 0) === stock &&
+            validUnityObject(stock)) {
+          replay.cinematicSetPosition(stock, scratch + 32, 0);
+          replay.cinematicSetRotation(stock, scratch + 48, 0);
+        }
+      } finally {
+        replay.jj(scratch);
+      }
+    },
+  };
+}
+
+function createSunOverride() {
+  if (!replay?.sunsetGetSun) throw new Error('Native sun access is unavailable.');
+  const light = replay.sunsetGetSun(0) >>> 0;
+  if (!validUnityObject(light)) throw new Error('Unity has no assigned Sun light in this scene.');
+  const transform = replay.replayTransform(light, 0) >>> 0;
+  if (!validUnityObject(transform)) throw new Error('The Sun light has no live transform.');
+  const scratch = replay.ij(32);
+  if (!scratch) throw new Error('Could not allocate a light rotation.');
+  try {
+    replay.replayRotation(scratch, transform, 0);
+  } catch (err) {
+    replay.jj(scratch);
+    throw err;
+  }
+  let disposed = false;
+  const isLive = () => validUnityObject(light) && validUnityObject(transform) &&
+    replay.sunsetGetSun(0) >>> 0 === light;
+  return {
+    write(rotation) {
+      if (disposed || !isLive()) throw new Error('The scene Sun light changed.');
+      new Float32Array(replay.Vi.buffer, scratch + 16, 4).set(rotation);
+      replay.cinematicSetRotation(transform, scratch + 16, 0);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      try {
+        if (isLive()) replay.cinematicSetRotation(transform, scratch, 0);
+      } finally {
+        replay.jj(scratch);
+      }
+    },
+  };
+}
+
 const ghosts = Object.freeze({
   version: 1,
   build: BUILD_HASH,
@@ -953,6 +1082,8 @@ const ghosts = Object.freeze({
   isAttached: () => Boolean(replay),
   hasPlayer: () => Boolean(replay?.replayPlayer.value),
   createSampler,
+  createCameraOverride,
+  createSunOverride,
   createGhost,
   models: () => [...carModels.values()].map(({ id, name }) => ({ id, name })),
   captureCurrentCar() {

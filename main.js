@@ -5,6 +5,7 @@ const path = require('path');
 const { missingGameFiles } = require('./setup/install');
 const { openGameSetup } = require('./setup/window');
 const { createMultiplayerConnection } = require('./multiplayer-connection');
+const { loadShaderpacks } = require('./shaderpack-store');
 const { createReplayStore } = require('./speedrun-replays');
 const { scanMods, installStarterMods, orderMods, expandFlags, modScript } = require('./modhost');
 
@@ -66,7 +67,17 @@ app.whenReady().then(async () => {
     }
   }
   const allMods = noMods ? [] : scanMods([modsDir], disabledMods);
+  const hasShaderLoader = allMods.some((mod) => mod.id === 'shader-loader' && mod.enabled);
+  const legacySunset = allMods.find((mod) => mod.id === 'sunset' && mod.enabled);
+  if (hasShaderLoader && legacySunset) {
+    legacySunset.enabled = false;
+    legacySunset.reason = 'replaced by shader-loader';
+  }
   const modOrder = orderMods(allMods);
+  const shaderpacksDir = userFile('shaderpacks');
+  const shaderpacks = hasShaderLoader
+    ? await loadShaderpacks(shaderpacksDir).catch((error) => ({ packs: [], errors: [error.message] }))
+    : null;
   const flags = expandFlags(argvFlags, modOrder);       // mods can switch on other flags (--speedrun does)
   const launchFlags = [...flags];
   const NO_RPC = flags.has('no-rpc');
@@ -142,6 +153,7 @@ app.whenReady().then(async () => {
         wrapperVersion: app.getVersion(),
         gameVersion: html.match(/\bproductVersion["']?\s*:\s*(['"])([^'"\r\n]+)\1/)?.[2] ?? null,
         flags: [...flags], session: sessionState, storage: modStorage, keys: keybinds,
+        shaderpacks,
         mods: allMods.map((m) => ({ id: m.id, name: m.name, version: m.version, enabled: m.enabled, reason: m.reason })),
       };
       const tag = `<script>window.__SEED__=${forHtml(pendingSeed)};window.__SUNNY=${forHtml(data)};</script>` +
@@ -378,6 +390,16 @@ app.whenReady().then(async () => {
       console.warn('Could not open mods folder:', err.message);
     }
     return { error: 'Could not open the mods folder.' };
+  });
+  ipcMain.handle('shaderpacks:folder', async (e) => {
+    if (!fromGamePage(e) || !hasShaderLoader) return { error: 'Shader loader is unavailable.' };
+    try {
+      await fs.promises.mkdir(shaderpacksDir, { recursive: true });
+      const error = await shell.openPath(shaderpacksDir);
+      return error ? { error } : {};
+    } catch (error) {
+      return { error: error.message };
+    }
   });
   const replaysFolder = userFile('replays');
   const replayStore = createReplayStore(replaysFolder);

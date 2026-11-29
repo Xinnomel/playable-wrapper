@@ -252,6 +252,13 @@
     },
     storage: storageFor(id),
     session, game, save, presence,
+    ...(id === 'shader-loader' && {
+      shaderpacks: {
+        packs: S.shaderpacks?.packs || [],
+        errors: S.shaderpacks?.errors || [],
+        openFolder: () => host.invoke('shaderpacks:folder'),
+      },
+    }),
     ...(id === 'debug' && { versions: { wrapper: S.wrapperVersion, game: S.gameVersion } }),
     ...(id === 'multiplayer' && {
       copyRoomCode: (code) => host.invoke('race:copy-code', code),

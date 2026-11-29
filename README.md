@@ -48,10 +48,17 @@ Use `/keybind debug <key>` to rebind it.*
 
 Human's note; the debug menu isn't exceedingly useful like it is in Minecraft for example. It's just an easy way to check the version that's being run
 
+## *First launch*
+
+*If the wrapper cannot find a complete game copy, it opens setup. Paste a direct
+HTTPS link to the hosted game’s `index.html` or choose an existing folder with
+`index.html` and the `Build/` files. Setup checks the required startup files
+and installs the copy in the app’s local `game/` folder before launching it.*
+
 ## *Windows installer*
 
-*Install the x64 setup executable from GitHub Releases. Place your local game files in
-`%APPDATA%\Sunny Bay Heroes\game\` so that `index.html` is directly inside that folder.
+*Install the x64 setup executable from GitHub Releases. The wrapper stores its
+local game copy in `%APPDATA%\Sunny Bay Heroes\game\`.
 For a development launch, `game/` next to `package.json` also works.
 
 When moving from the portable build, close both apps before copying the old

@@ -37,6 +37,8 @@
       "modhost.js",
       "modloader.js",
       "ytgame-shim.js",
+      "fetch-game.js",
+      "setup/**/*",
       "!game{,/**}",
       "!game.zip"
     ],

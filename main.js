@@ -2,6 +2,8 @@ const { app, BrowserWindow, protocol, session, Menu, ipcMain, dialog, shell } = 
 const { Client: RPCClient } = require('@xhayper/discord-rpc');
 const fs = require('fs');
 const path = require('path');
+const { missingGameFiles } = require('./setup/install');
+const { openGameSetup } = require('./setup/window');
 const { scanMods, installStarterMods, orderMods, expandFlags, modScript } = require('./modhost');
 
 const DISCORD_CLIENT_ID = '1575119186454118460';
@@ -46,7 +48,7 @@ function checkForWindowsUpdate(flags) {
   });
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   // ---- mods and launch flags --------------------------------------------------
   const argvFlags = process.argv.filter((a) => a.startsWith('--')).map((a) => a.slice(2));
   const modsConfig = readJson(userFile('mods-config.json'), {});
@@ -69,12 +71,12 @@ app.whenReady().then(() => {
 
   const userGameDir = userFile('game');
   const gameDirs = app.isPackaged ? [userGameDir] : [userGameDir, path.join(__dirname, 'game')];
-  const gameDir = gameDirs.find((dir) => fs.existsSync(path.join(dir, 'index.html')));
+  let gameDir = gameDirs.find((dir) => missingGameFiles(dir).length === 0);
+  let setupWindow;
   if (!gameDir) {
-    dialog.showErrorBox('Sunny Bay Heroes game files needed',
-      `Put your local copy of the game in ${userGameDir} so that it contains index.html.`);
-    app.quit();
-    return;
+    setupWindow = await openGameSetup(userGameDir);
+    if (!setupWindow || setupWindow.isDestroyed()) return;
+    gameDir = userGameDir;
   }
 
   checkForWindowsUpdate(flags);
@@ -264,6 +266,7 @@ app.whenReady().then(() => {
   });
 
   win.loadURL('game://app/index.html');
+  setupWindow?.close();
 });
 
 app.on('window-all-closed', () => app.quit());

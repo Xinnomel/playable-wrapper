@@ -140,8 +140,12 @@
   const boxKey = (ev) => {                           // the app hands us every key while the box is open
     if (ev.key === 'Escape') return closeBox();
     if (ev.key === 'Enter') { const text = buf; closeBox(); return runCommand(text); }
-    if (ev.key === 'Backspace') { buf = buf.slice(0, -1); if (!buf) return closeBox(); }
-    else if (ev.key.length === 1 && !ev.control && !ev.meta) buf += ev.key;
+    if (typeof ev.paste === 'string') {
+      const text = ev.paste.replace(/[\s\u0000-\u001f\u007f]+/g, ' ');
+      buf += buf === '/' ? text.trimStart().replace(/^\//, '') : text;
+      buf = buf.slice(0, 2048);
+    } else if (ev.key === 'Backspace') { buf = buf.slice(0, -1); if (!buf) return closeBox(); }
+    else if (ev.key.length === 1 && !ev.control && !ev.meta && buf.length < 2048) buf += ev.key;
     show(buf, 'input');
   };
 
@@ -196,6 +200,7 @@
     storage: storageFor(id),
     session, game, save, presence,
     ...(id === 'debug' && { versions: { wrapper: S.wrapperVersion, game: S.gameVersion } }),
+    ...(id === 'multiplayer' && { copyRoomCode: (code) => host.invoke('race:copy-code', code) }),
     ...(id === 'replay-probe' && { replays: (action, data) => host.invoke('speedrun:replays', action, data) }),
     ...(id === 'speedrun' && { exportRun: (run) => host.invoke('speedrun:export', run) }),
     ui: { message: show },

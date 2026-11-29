@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const SEND = new Set(['storage:set', 'keys:config', 'keys:save', 'session:set', 'game:reset', 'game:quit', 'presence:set', 'mods:config']);
-const INVOKE = new Set(['mods:folder', 'speedrun:export', 'speedrun:replays']);
+const INVOKE = new Set(['mods:folder', 'speedrun:export', 'speedrun:replays', 'race:copy-code']);
 let keyCallback = null;
 
 ipcRenderer.on('host:key', (_event, key) => { if (keyCallback) { try { keyCallback(key); } catch {} } });

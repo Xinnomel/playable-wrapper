@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           multiplayer
 // @name         Multiplayer ghosts
-// @version      1.0.0
+// @version      1.0.1
 // @apiVersion   1
 // @description  Share a collision-free ghost with one racer in a private relay room.
 // @dependencies ghosts-api
@@ -103,7 +103,7 @@ function drawPeer(state, timestamp) {
   try {
     if (!state.ghost || before.rigKey !== state.ghostRig) {
       state.ghost?.dispose();
-      state.ghost = ghosts.createGhost({ playerRig: before.rig });
+      state.ghost = ghosts.createGhost({ playerRig: before.rig, solidVehicleFallback: true });
       state.ghostRig = before.rigKey;
     }
     const next = after?.rigKey === before.rigKey ? after : null;
@@ -133,6 +133,18 @@ function sendPose(state) {
   }
 }
 
+async function copyHostedCode(state) {
+  let copied = false;
+  try {
+    if (api.copyRoomCode) copied = await api.copyRoomCode(state.code);
+    else if (navigator.clipboard) {
+      await navigator.clipboard.writeText(state.code);
+      copied = true;
+    }
+  } catch { /* the code is still available via /race status */ }
+  if (room === state && copied) api.ui.message('Room code copied: ' + state.code, 'ok');
+}
+
 function routeMessage(state, data) {
   if (typeof data !== 'string' || data.length > MAX_MESSAGE) return;
   let packet;
@@ -148,6 +160,7 @@ function routeMessage(state, data) {
     state.interval = setInterval(() => sendPose(state), SAMPLE_MS);
     state.animation = requestAnimationFrame((time) => drawPeer(state, time));
     api.ui.message('Private room ' + state.code + ' · Share this code with your friend.', 'ok');
+    if (state.hosting) void copyHostedCode(state);
   } else if (state.code && packet.type === 'presence' && [1, 2].includes(packet.players)) {
     if (state.players === packet.players) return;
     state.players = packet.players;
@@ -162,7 +175,7 @@ function connect(type, code) {
   if (room) return { error: 'Use /race leave before changing rooms.' };
   try {
     const socket = new WebSocket(relayAddress(endpoint));
-    const state = { socket, players: 0, samples: [] };
+    const state = { socket, hosting: type === 'host', players: 0, samples: [] };
     room = state;
     state.timeout = setTimeout(() => {
       if (room === state) disconnect('Could not reach the relay. Check the address.', 'error');

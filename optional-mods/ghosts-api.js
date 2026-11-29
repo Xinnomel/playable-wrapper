@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           ghosts-api
 // @name         Ghosts API
-// @version      1.0.0
+// @version      1.0.1
 // @apiVersion   1
 // @description  Samples local actors and renders collision-free ghosts for other mods.
 // ==/SunnyMod==
@@ -9,7 +9,7 @@
 const BUILD_HASH = '51565ebbc0fc821d0b0606f5a640587123fda7a5bd9cc8457add2db04c0c635f';
 const BUILD_LENGTH = 22394900;
 const HOOKS = new Map([[38265, 'replayPlayer'], [38703, 'replayCameraRig']]);
-const FIELDS = { current: 36, nearby: 76, parked: 80, traffic: 84 };
+const FIELDS = { current: 36, nearby: 76, parked: 80, traffic: 84, jackable: 88 };
 const GETTERS = {
   replayTransform: 573, replayPosition: 641, replayRotation: 1099,
   replayMainCamera: 2543, replayProject: 43205,
@@ -242,6 +242,14 @@ const CAR_EDGES = [
   [0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7],
   [8,9],[9,10],[10,11],[11,8],[4,8],[5,9],[6,10],[7,11],[6,12],[7,12],
 ];
+const SOLID_VEHICLE_FALLBACK = {
+  vertices: Float32Array.from(CAR_POINTS.flat()),
+  triangles: Uint32Array.of(
+    0,1,2, 0,2,3, 0,4,5, 0,5,1, 1,5,6, 1,6,2, 2,6,7, 2,7,3, 3,7,4, 3,4,0,
+    4,5,9, 4,9,8, 5,6,10, 5,10,9, 6,7,12, 6,7,11, 6,11,10, 7,4,8, 7,8,11,
+    8,9,10, 8,10,11,
+  ),
+};
 const PLAYER_EDGES = [[0,1],[1,2],[2,3],[1,4],[4,5],[5,6],[4,7],[7,8],[2,9],[2,10],[9,11],[11,10]];
 const WALKING_POINTS = [
   [0,1.4,0],[0,1.2,0],[-0.22,1.1,0],[-0.32,0.75,0],[0,0.75,0],[-0.16,0.4,0],
@@ -347,7 +355,7 @@ function drawGhost(ghost, a, b, fraction, timestamp) {
   }
 }
 
-function createGhost({ playerRig = null, legacyModel = null } = {}) {
+function createGhost({ playerRig = null, legacyModel = null, solidVehicleFallback = false } = {}) {
   if (!replay) throw new Error(probeStatus);
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
@@ -356,7 +364,7 @@ function createGhost({ playerRig = null, legacyModel = null } = {}) {
   if (!scratch) throw new Error('Could not allocate ghost playback space.');
   canvas.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;';
   document.body.appendChild(canvas);
-  const ghost = { canvas, context, scratch, legacyModel };
+  const ghost = { canvas, context, scratch, legacyModel, solidVehicleFallback };
 
   if (playerRig) {
     try {
@@ -406,12 +414,11 @@ function saveModels() {
 loadModels(api.storage.get('car-models', []));
 
 function selectPlaybackModel(ghost, id) {
-  const model = carModels.get(id);
-  if (!model && !ghost.car) return;
-  if (ghost.model === id) return;
+  const model = carModels.get(id) || (ghost.solidVehicleFallback ? SOLID_VEHICLE_FALLBACK : null);
+  if (ghost.model === model) return;
   removeCarOverlay(ghost.car);
   ghost.car = null;
-  ghost.model = id;
+  ghost.model = model;
   if (model) {
     try { ghost.car = createCarOverlay(model); }
     catch (err) { api.log(err); }
@@ -455,7 +462,10 @@ function rememberCar(vehicle, manual = false) {
 setInterval(() => {
   if (!replay || document.hidden) return;
   const player = replay.replayPlayer.value >>> 0;
-  if (validUnityObject(player)) rememberCar(heapPointer(player, FIELDS.current));
+  if (!validUnityObject(player)) return;
+  for (const offset of [FIELDS.current, FIELDS.nearby, FIELDS.jackable]) {
+    rememberCar(heapPointer(player, offset));
+  }
 }, 500);
 
 function heapPointer(base, offset) {

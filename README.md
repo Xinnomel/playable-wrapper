@@ -76,15 +76,18 @@ personal mods folder and restart with `--multiplayer` or `--commands`.
 Both players need the same supported game build.
 
 1. Both players enter `/race server <wss://relay-address>`.
-2. One player enters `/race host` and shares the private code shown on screen.
+2. One player enters `/race host`. The room code is copied to their clipboard
+   so they can share it.
 3. The other enters `/race join <code>`. Once both are connected, their ghosts
    appear as they move through the city. Use `/race status` to see the code
-   again, or `/race leave` to disconnect.
+   again, or `/race leave` to disconnect. Paste commands or codes with
+   Cmd+V on macOS or Ctrl+V on Windows.
 
 Each player connects to the same relay. The relay forwards live pose samples
 and keeps the room only while someone is connected. Your wrapper renders the
-other racer locally. A car whose model isn't in your local library appears
-as a wireframe. Saves, replay files, and game assets stay on each computer.
+other racer locally. Ghosts API learns exact models from cars you drive or
+pass nearby. A car whose model isn't available locally uses a solid placeholder.
+Saves, replay files, and game assets stay on each computer.
 This first version shares live ghosts. Each player starts their own timer.
 
 To run the relay locally from the repo, use `npm --prefix relay ci` and

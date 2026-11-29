@@ -1,4 +1,4 @@
-const { app, BrowserWindow, protocol, session, Menu, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, protocol, session, Menu, ipcMain, dialog, shell, clipboard } = require('electron');
 const { Client: RPCClient } = require('@xhayper/discord-rpc');
 const fs = require('fs');
 const path = require('path');
@@ -164,8 +164,12 @@ app.whenReady().then(async () => {
           : false);
     if (!hit) return;
     event.preventDefault();
+    const paste = hostKeys.capture && input.key?.toLowerCase() === 'v' && !input.alt &&
+      (process.platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta) &&
+      win.webContents.getURL() === 'game://app/index.html';
     win.webContents.send('host:key', {
       key: input.key, code: input.code, control: !!input.control, meta: !!input.meta, alt: !!input.alt, shift: !!input.shift,
+      ...(paste && { paste: clipboard.readText().slice(0, 2048) }),
     });
   });
 
@@ -225,6 +229,12 @@ app.whenReady().then(async () => {
   ipcMain.on('game:quit', (e) => { if (fromGame(e)) app.quit(); });
   ipcMain.on('presence:set', (e, a) => { if (fromGame(e)) setPresence(a); });
   const fromGamePage = (e) => fromGame(e) && e.senderFrame?.url === 'game://app/index.html';
+  ipcMain.handle('race:copy-code', (e, code) => {
+    if (!fromGamePage(e) || !modOrder.some((mod) => mod.id === 'multiplayer') ||
+        typeof code !== 'string' || !/^[A-F0-9]{16}$/.test(code)) return false;
+    clipboard.writeText(code);
+    return true;
+  });
   ipcMain.handle('mods:folder', async (e) => {
     if (!fromGamePage(e)) return { error: 'Mods folder is only available in the game.' };
     const folder = userFile('mods');

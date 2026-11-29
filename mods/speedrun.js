@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           speedrun
 // @name         Speedrun
-// @version      1.2.0
+// @version      1.3.0
 // @apiVersion   1
 // @description  Timer, split summaries, personal bests, and mission practice.
 // @flag         --speedrun: --no-save, --no-music, --commands
@@ -201,6 +201,7 @@ const showDelta = (d) => {
 const finish = (ms) => {
   state = 'done';
   endMs = ms;
+  api.events.emit('speedrun:finish', { totalMs: ms });
   clearTimeout(hideT);                                 // the final result stays up until you reset
   const run = { total: ms, splits: splits.slice(), date: new Date().toISOString() };
   updateBestSegments(run.splits);
@@ -246,7 +247,11 @@ api.events.on('save', (raw) => {
 });
 
 const begin = () => {
-  if (state === 'idle') { state = 'running'; start = Date.now(); pausedAt = null; }
+  if (state !== 'idle') return;
+  state = 'running';
+  start = Date.now();
+  pausedAt = null;
+  api.events.emit('speedrun:start', { elapsed, paused: () => pausedAt !== null });
 };
 // Fullscreen, modifiers, and mod keybinds leave the timer idle.
 const NON_START_KEYS = ['AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight',
@@ -261,6 +266,7 @@ api.keys.register('timer', 'F6', {
   onDown(e) {
     if (e.repeat) return;
     state = 'idle'; pausedAt = null; splits = []; seen.clear();
+    api.events.emit('speedrun:reset');
     clearTimeout(hideT);
     if (dl) dl.style.display = 'none';
     emitSplit();

@@ -39,6 +39,7 @@
       "ytgame-shim.js",
       "fetch-game.js",
       "setup/**/*",
+      "speedrun-replays.js",
       "!game{,/**}",
       "!game.zip"
     ],

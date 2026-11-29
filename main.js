@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { missingGameFiles } = require('./setup/install');
 const { openGameSetup } = require('./setup/window');
+const { createReplayStore } = require('./speedrun-replays');
 const { scanMods, installStarterMods, orderMods, expandFlags, modScript } = require('./modhost');
 
 const DISCORD_CLIENT_ID = '1575119186454118460';
@@ -235,6 +236,25 @@ app.whenReady().then(async () => {
       console.warn('Could not open mods folder:', err.message);
     }
     return { error: 'Could not open the mods folder.' };
+  });
+  const replaysFolder = userFile('replays');
+  const replayStore = createReplayStore(replaysFolder);
+  ipcMain.handle('speedrun:replays', async (e, action, data) => {
+    if (!fromGamePage(e)) return { error: 'Replays are only available in the game.' };
+    try {
+      if (action === 'finish' && flags.has('record') && flags.has('speedrun')) return await replayStore.finish(data);
+      if (action === 'best' && flags.has('play-best') && flags.has('speedrun')) return await replayStore.best();
+      if (action === 'export' && flags.has('speedrun')) return await replayStore.exportLatest();
+      if (action === 'folder') {
+        await fs.promises.mkdir(replaysFolder, { recursive: true });
+        const error = await shell.openPath(replaysFolder);
+        return error ? { error: 'Could not open the replays folder.' } : {};
+      }
+      return { error: 'Replay action is unavailable in this session.' };
+    } catch (err) {
+      console.warn('Replay action failed:', err.message);
+      return { error: 'Could not complete the replay action.' };
+    }
   });
   ipcMain.handle('speedrun:export', async (e, run) => {
     if (!fromGamePage(e) || !flags.has('speedrun') ||

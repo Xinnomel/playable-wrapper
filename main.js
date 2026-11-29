@@ -156,6 +156,8 @@ app.whenReady().then(async () => {
 
   // ---- keys: the page tells us which keys to keep away from the game ------------
   // Swallowed keys are handed to the page (the loader), so mods still get to react to them.
+  let pendingCommandKey = null;
+  let commandKeyGeneration = 0;
   win.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown' || input.isAutoRepeat) return;
     const hit = hostKeys.capture || hostKeys.swallow.some((s) =>
@@ -167,9 +169,33 @@ app.whenReady().then(async () => {
     const paste = hostKeys.capture && input.key?.toLowerCase() === 'v' && !input.alt &&
       (process.platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta) &&
       win.webContents.getURL() === 'game://app/index.html';
-    win.webContents.send('host:key', {
+    const key = {
       key: input.key, code: input.code, control: !!input.control, meta: !!input.meta, alt: !!input.alt, shift: !!input.shift,
-      ...(paste && { paste: clipboard.readText().slice(0, 2048) }),
+    };
+    if (!paste && !pendingCommandKey) {
+      win.webContents.send('host:key', key);
+      return;
+    }
+
+    // Clipboard access is asynchronous. Queue later keys behind it so Enter sees the pasted text.
+    const generation = commandKeyGeneration;
+    const next = (pendingCommandKey ?? Promise.resolve()).then(async () => {
+      if (generation !== commandKeyGeneration) return;
+      if (paste) {
+        try {
+          const text = await clipboard.readText();
+          key.paste = typeof text === 'string' ? text.slice(0, 2048) : '';
+        } catch (err) {
+          console.warn('Command paste failed:', err.message);
+          key.paste = '';
+        }
+      }
+      if (generation === commandKeyGeneration && !win.webContents.isDestroyed() &&
+          win.webContents.getURL() === 'game://app/index.html') win.webContents.send('host:key', key);
+    }).catch((err) => console.warn('Could not forward command key:', err.message));
+    pendingCommandKey = next;
+    void next.finally(() => {
+      if (pendingCommandKey === next) pendingCommandKey = null;
     });
   });
 
@@ -177,6 +203,8 @@ app.whenReady().then(async () => {
   const doReset = async ({ full, seed } = {}) => {
     if (!NO_SAVE) return;                               // never wipe a real save
     hostKeys.swallow = []; hostKeys.capture = false;
+    commandKeyGeneration++;
+    pendingCommandKey = null;
     if (full) { for (const k of Object.keys(sessionState)) delete sessionState[k]; pendingSeed = null; }
     if (typeof seed === 'string' && seed) pendingSeed = seed;
     await win.loadURL('about:blank');                   // stops the game rewriting its save on unload
@@ -229,10 +257,10 @@ app.whenReady().then(async () => {
   ipcMain.on('game:quit', (e) => { if (fromGame(e)) app.quit(); });
   ipcMain.on('presence:set', (e, a) => { if (fromGame(e)) setPresence(a); });
   const fromGamePage = (e) => fromGame(e) && e.senderFrame?.url === 'game://app/index.html';
-  ipcMain.handle('race:copy-code', (e, code) => {
+  ipcMain.handle('race:copy-code', async (e, code) => {
     if (!fromGamePage(e) || !modOrder.some((mod) => mod.id === 'multiplayer') ||
         typeof code !== 'string' || !/^[A-F0-9]{16}$/.test(code)) return false;
-    clipboard.writeText(code);
+    await clipboard.writeText(code);
     return true;
   });
   ipcMain.handle('mods:folder', async (e) => {

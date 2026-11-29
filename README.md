@@ -48,6 +48,14 @@ Use `/keybind debug <key>` to rebind it.*
 
 Human's note; the debug menu isn't exceedingly useful like it is in Minecraft for example. It's just an easy way to check the version that's being run
 
+## Volume
+
+Press `[` or `]` to lower or raise the volume by five percentage points.
+With `--commands` or `--speedrun`, use `/volume 25` to set it to 25%, `/volume`
+to check the setting, or `/volume 0` to mute. Rebind the keys with
+`/keybind volume-down <key>` and `/keybind volume-up <key>`.
+The mod remembers the volume across launches.
+
 ## *First launch*
 
 *If the wrapper cannot find a complete game copy, it opens setup. Paste a direct

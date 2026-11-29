@@ -48,6 +48,12 @@ Use `/keybind debug <key>` to rebind it.*
 
 Human's note; the debug menu isn't exceedingly useful like it is in Minecraft for example. It's just an easy way to check the version that's being run
 
+## Volume
+
+With `--commands` or `--speedrun`, type `/volume 25` to set the game's master
+volume to 25%. Use `/volume` to check the current setting, or `/volume 0` to mute.
+The mod remembers the setting across launches.
+
 ## *First launch*
 
 *If the wrapper cannot find a complete game copy, it opens setup. Paste a direct

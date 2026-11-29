@@ -3,7 +3,7 @@ const http = require('node:http');
 const https = require('node:https');
 const { randomBytes } = require('node:crypto');
 const { WebSocket, WebSocketServer } = require('ws');
-const { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance } = require('./protocol');
+const { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance, sanitizeChat } = require('./protocol');
 
 function createRelay({ tls } = {}) {
   const rooms = new Map();
@@ -38,6 +38,7 @@ function createRelay({ tls } = {}) {
     let alive = true;
     let windowStarted = Date.now();
     let messages = 0;
+    let chatTimes = [];
     socket.on('pong', () => { alive = true; });
     const heartbeat = setInterval(() => {
       if (!alive) return socket.terminate();
@@ -82,8 +83,26 @@ function createRelay({ tls } = {}) {
         }
         clearTimeout(handshakeLimit);
         room.players.add(socket);
-        send(socket, { type: 'room', code: room.key, build: room.build });
+        send(socket, { type: 'room', code: room.key, build: room.build, chat: true });
         updateRoom(room);
+        return;
+      }
+
+      if (packet.type === 'chat') {
+        const text = sanitizeChat(packet.text);
+        if (!text || room.players.size !== 2) {
+          send(socket, { type: 'chat-error', message: 'Chat needs two racers and a message up to 280 characters.' });
+          return;
+        }
+        const now = Date.now();
+        chatTimes = chatTimes.filter((time) => now - time < 5000);
+        if (chatTimes.length >= 4) {
+          send(socket, { type: 'chat-error', message: 'Slow down before sending more chat.' });
+          return;
+        }
+        chatTimes.push(now);
+        const username = sanitizeAppearance({ username: packet.username }).username;
+        for (const peer of room.players) send(peer, { type: 'chat', text, username, own: peer === socket });
         return;
       }
 

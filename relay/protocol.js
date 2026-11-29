@@ -50,4 +50,11 @@ function sanitizeAppearance(value) {
   };
 }
 
-module.exports = { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance };
+function sanitizeChat(text) {
+  if (typeof text !== 'string') return null;
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 280 || /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(trimmed)) return null;
+  return trimmed;
+}
+
+module.exports = { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance, sanitizeChat };

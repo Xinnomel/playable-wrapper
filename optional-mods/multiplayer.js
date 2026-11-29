@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           multiplayer
 // @name         Multiplayer ghosts
-// @version      1.0.5
+// @version      1.0.6
 // @apiVersion   1
 // @description  Share a collision-free ghost with one racer in a private relay room.
 // @dependencies ghosts-api
@@ -16,6 +16,7 @@ const VERSION = 1;
 const DEFAULT_RELAY = 'wss://sunny-bay-ghost-relay.onrender.com/ghosts';
 const MAX_MESSAGE = 15_000;
 const SAMPLE_MS = 100;
+const CHAT_LIMIT = 280;
 const PLAYBACK_DELAY = 200;
 const STALE_MS = 1500;
 const CODE = /^[A-F0-9]{16}$/;
@@ -192,6 +193,30 @@ async function copyHostedCode(state) {
   if (room === state && copied) api.ui.message('Room code copied: ' + state.code, 'ok');
 }
 
+function chatUnavailable() {
+  if (!room?.code || room.players !== 2 || room.socket.readyState !== WebSocket.OPEN) {
+    return 'Join a room with another racer to chat.';
+  }
+  if (!room.chat) return 'This relay does not support chat yet.';
+  return null;
+}
+
+function cleanChat(input) {
+  if (typeof input !== 'string') return null;
+  const text = input.trim();
+  return text && text.length <= CHAT_LIMIT && !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(text) ? text : null;
+}
+
+function sendChat(input) {
+  const error = chatUnavailable();
+  if (error) return { error };
+  const text = cleanChat(input);
+  if (!text) return { error: 'Enter a chat message up to 280 characters.' };
+  if (room.socket.bufferedAmount > MAX_MESSAGE * 4) return { error: 'The connection is busy. Try again.' };
+  try { room.socket.send(JSON.stringify({ type: 'chat', text, username: appearance.username })); }
+  catch { return { error: 'Could not send chat. Check the connection.' }; }
+}
+
 function routeMessage(state, data) {
   if (typeof data !== 'string' || data.length > MAX_MESSAGE) return;
   let packet;
@@ -204,6 +229,7 @@ function routeMessage(state, data) {
       CODE.test(packet.code) && packet.build === ghosts.build) {
     clearTimeout(state.timeout);
     state.code = packet.code;
+    state.chat = packet.chat === true;
     state.interval = setInterval(() => sendPose(state), SAMPLE_MS);
     state.animation = requestAnimationFrame((time) => drawPeer(state, time));
     api.ui.message('Private room ' + state.code + ' · Share this code with your friend.', 'ok');
@@ -215,6 +241,16 @@ function routeMessage(state, data) {
     api.ui.message('Room ' + state.code + (state.players === 2 ? ' · Both racers connected.' : ' · Waiting for a racer.'), 'ok');
   } else if (state.code && packet.type === 'pose') {
     acceptPose(state, packet);
+  } else if (state.code && packet.type === 'chat') {
+    const text = cleanChat(packet.text);
+    if (text) {
+      const name = readAppearance({ username: packet.username }).username;
+      const line = (packet.own === true ? 'You' : name || 'Racer') + ': ' + text;
+      if (api.ui.chat) api.ui.chat(line);
+      else api.ui.message(line, 'ok');
+    }
+  } else if (state.code && packet.type === 'chat-error' && typeof packet.message === 'string') {
+    api.ui.message(packet.message.slice(0, 160), 'error');
   }
 }
 
@@ -247,6 +283,7 @@ function connect(type, code) {
 
 function multiplayerCommand(args) {
   const [action, value] = args;
+  if (action === 'say') return sendChat(args.slice(1).join(' '));
   if (action === 'username') {
     if (value) {
       const name = args.slice(1).join(' ').trim();
@@ -301,9 +338,21 @@ function multiplayerCommand(args) {
     disconnect();
     return 'Left the ghost room.';
   }
-  return { error: 'Usage: /mp [status | debug | username | playercolour | carcolour | server | host | join | leave]' };
+  return { error: 'Usage: /mp [status | debug | say | username | playercolour | carcolour | server | host | join | leave]' };
 }
 api.commands.register('mp', multiplayerCommand, 'host or join a private two-player ghost room');
 api.commands.register('race', multiplayerCommand, 'alias for /mp');
+
+if (api.ui.prompt) {
+  api.keys.register('chat', 'KeyT', {
+    swallow: true,
+    onDown(e) {
+      if (e.repeat) return;
+      const error = chatUnavailable();
+      if (error) api.ui.message(error, 'error');
+      else api.ui.prompt('Chat', sendChat, CHAT_LIMIT);
+    },
+  });
+}
 
 window.addEventListener('pagehide', () => disconnect());

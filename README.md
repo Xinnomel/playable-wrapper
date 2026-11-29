@@ -87,6 +87,10 @@ Use `/mp username <name>`, `/mp playercolour #RRGGBB` and
 are saved locally. Omit the value to see the current setting or use
 `default` to reset it.
 
+Press **T** to open room chat in the command bar. **Enter** sends the
+message and **Esc** closes it. Use `/keybind chat <key>` to rebind T.
+With the 1.0.14 wrapper, use `/mp say <message>` instead.
+
 The mod defaults to the shared Render relay. If you previously set a custom
 address, use `/mp server default` to switch back.
 

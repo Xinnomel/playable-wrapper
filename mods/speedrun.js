@@ -73,6 +73,26 @@ if (!api.flags.has('speedrun') || api.session.get('practice')) return;
 const DELTA_MS = 4000;                          // how long a split's delta stays on screen
 let PB = api.storage.get('pb', null);           // personal best { total, splits, date } or null
 let lastRun = api.storage.get('lastRun', null);
+const oldSignNote = 'Positive time saved means faster than the previous PB.';
+const signNote = 'Negative means faster than the previous PB. Positive means slower.';
+
+if (lastRun?.summary?.includes(oldSignNote)) {
+  // Older exports stored the formatted report with the opposite sign convention.
+  const flip = (value) => /^[+-]/.test(value) && !/^\+0\.000$/.test(value)
+    ? (value[0] === '+' ? '-' : '+') + value.slice(1) : value;
+  const summary = lastRun.summary.split('\n').map((line) => {
+    if (line === oldSignNote) return signNote;
+    const totalPrefix = 'Total time saved vs previous PB: ';
+    if (line.startsWith(totalPrefix)) return totalPrefix + flip(line.slice(totalPrefix.length));
+    if (!/^m\d{2} \| /.test(line)) return line;
+    const columns = line.split(' | ');
+    columns[3] = flip(columns[3]);
+    columns[4] = flip(columns[4]);
+    return columns.join(' | ');
+  }).join('\n');
+  lastRun = { ...lastRun, summary };
+  api.storage.set('lastRun', lastRun);
+}
 const bestSegments = { ...api.storage.get('bestSegments', {}) };
 
 let state = 'idle';                             // idle -> running -> done
@@ -108,7 +128,7 @@ const summarize = ({ date, total, splits: runSplits }, previousPB) => {
   const previousSplits = new Map((previousPB?.splits ?? []).map(({ id, ms }) => [id, ms]));
   const previousSegments = segmentTimes(previousPB?.splits);
   const segments = segmentTimes(runSplits);
-  const saved = (reference, actual) => Number.isFinite(reference) ? fmtDelta(reference - actual) : '—';
+  const saved = (reference, actual) => Number.isFinite(reference) ? fmtDelta(actual - reference) : '—';
   const sumOfBest = Array.from({ length: MISSIONS }, (_, i) => bestSegments['m' + pad(i + 1, 2)]);
   return [
     'Sunny Bay Heroes — Speedrun summary',
@@ -119,7 +139,7 @@ const summarize = ({ date, total, splits: runSplits }, previousPB) => {
     'Sum of best: ' + (sumOfBest.every(Number.isFinite)
       ? fmt(sumOfBest.reduce((sum, ms) => sum + ms, 0)) : 'Unavailable'),
     '',
-    'Positive time saved means faster than the previous PB.',
+    signNote,
     '',
     'Mission | Split time | Segment time | Segment saved | Cumulative saved | Best segment',
     ...runSplits.map(({ id, ms }) => [

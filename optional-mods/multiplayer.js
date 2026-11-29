@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           multiplayer
 // @name         Multiplayer ghosts
-// @version      1.0.2
+// @version      1.0.3
 // @apiVersion   1
 // @description  Share a collision-free ghost with one racer in a private relay room.
 // @dependencies ghosts-api
@@ -141,7 +141,7 @@ async function copyHostedCode(state) {
       await navigator.clipboard.writeText(state.code);
       copied = true;
     }
-  } catch { /* the code is still available via /race status */ }
+  } catch { /* the code is still available via /mp status */ }
   if (room === state && copied) api.ui.message('Room code copied: ' + state.code, 'ok');
 }
 
@@ -172,7 +172,7 @@ function routeMessage(state, data) {
 }
 
 function connect(type, code) {
-  if (room) return { error: 'Use /race leave before changing rooms.' };
+  if (room) return { error: 'Use /mp leave before changing rooms.' };
   try {
     const socket = new WebSocket(relayAddress(endpoint));
     const state = { socket, hosting: type === 'host', players: 0, samples: [] };
@@ -195,7 +195,7 @@ function connect(type, code) {
   }
 }
 
-api.commands.register('race', (args) => {
+function multiplayerCommand(args) {
   const [action, value] = args;
   if ((!action || action === 'status') && args.length <= 1) {
     if (!room) return 'Relay: ' + endpoint;
@@ -203,7 +203,7 @@ api.commands.register('race', (args) => {
   }
   if (action === 'server' && args.length <= 2) {
     if (!value) return 'Relay: ' + endpoint;
-    if (room) return { error: 'Use /race leave before changing relays.' };
+    if (room) return { error: 'Use /mp leave before changing relays.' };
     try {
       endpoint = value === 'default' ? DEFAULT_RELAY : relayAddress(value);
       api.storage.set('relay', endpoint);
@@ -219,7 +219,9 @@ api.commands.register('race', (args) => {
     disconnect();
     return 'Left the ghost room.';
   }
-  return { error: 'Usage: /race [status | server <url|default> | host | join <code> | leave]' };
-}, 'host or join a private two-player ghost room');
+  return { error: 'Usage: /mp [status | server <url|default> | host | join <code> | leave]' };
+}
+api.commands.register('mp', multiplayerCommand, 'host or join a private two-player ghost room');
+api.commands.register('race', multiplayerCommand, 'alias for /mp');
 
 window.addEventListener('pagehide', () => disconnect());

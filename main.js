@@ -121,6 +121,8 @@ app.whenReady().then(() => {
         // drop the hosted Playables SDK script, then inject the shim, the mod loader and every mod first
         .replace(/<script[^>]*(ytgame|playables|youtube\.com\/game_api)[^>]*><\/script>/gi, '');
       const data = {
+        wrapperVersion: app.getVersion(),
+        gameVersion: html.match(/\bproductVersion["']?\s*:\s*(['"])([^'"\r\n]+)\1/)?.[2] ?? null,
         flags: [...flags], session: sessionState, storage: modStorage, keys: keybinds,
         mods: allMods.map((m) => ({ id: m.id, name: m.name, version: m.version, enabled: m.enabled, reason: m.reason })),
       };

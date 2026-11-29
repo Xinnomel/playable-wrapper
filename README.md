@@ -33,6 +33,12 @@ The summary stays available after an F9 reset or app restart. Rebind it with
 Use `/mission N [gear|all]` to practice in a throwaway session. Practice is included
 in the Speedrun mod. Use `/mods folder` to open the folder for your own mods.
 
+## Debug overlay
+
+Press **F3** in any play mode or enter `/debug` with commands enabled. The overlay
+shows the wrapper and game versions, frame rate, render size, Unity status, and stats from the latest save.
+Use `/keybind debug <key>` to rebind it.
+
 ## Windows installer
 
 Install the x64 setup executable from GitHub Releases. Place your local game files in

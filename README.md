@@ -69,6 +69,58 @@ Launch with `--play-best` to race the fastest completed run you've recorded.
 The ghost starts with the timer. You can use both flags together, and either
 flag enables speedrun mode. Ghosts API currently supports one Sunny Bay build.
 
+### Private multiplayer ghosts
+
+Install `ghosts-api.js` and `multiplayer.js` from `optional-mods/` into your
+personal mods folder and restart with `--multiplayer` or `--commands`.
+Both players need the same supported game build.
+
+1. One player enters `/mp host`. The room code is copied to their clipboard
+   in the updated wrapper.
+2. The other enters `/mp join <code>`. Once both are connected, their ghosts
+   appear as they move through the city. Use `/mp status` to see the code
+   again, or `/mp leave` to disconnect. Paste commands or codes with
+   Cmd+V on macOS or Ctrl+V on Windows in the updated wrapper.
+
+Use `/mp username <name>`, `/mp playercolour #RRGGBB` and
+`/mp carcolour #RRGGBB` to change what other racers see. These settings
+are saved locally. Omit the value to see the current setting or use
+`default` to reset it.
+
+Press **T** to open room chat in the command bar. **Enter** sends the
+message and **Esc** closes it. Use `/keybind chat <key>` to rebind T.
+With the 1.0.14 wrapper, use `/mp say <message>` instead.
+
+The mod defaults to the shared Render relay. If you previously set a custom
+address, use `/mp server default` to switch back.
+
+Each player connects to the same relay. The relay forwards live pose samples
+and keeps the room only while someone is connected. Your wrapper renders the
+other racer locally. Ghosts API learns exact models from cars you drive or
+pass nearby. A car whose model isn't available locally uses a solid placeholder.
+Saves, replay files, and game assets stay on each computer.
+Ordinary rooms let you move around together with your normal saves.
+
+For a speedrun race, both players need the updated wrapper, Multiplayer,
+Ghosts API, and Speedrun mods. One player runs `/room host speedrun`; the
+other runs `/room join <code>`. When the second player joins, the wrapper
+opens a fresh temporary save for each racer. Start the game if prompted
+and wait for **Both racers are ready. Go!** Your timer starts on your
+first gameplay input. The top-right table shows both racers' current
+mission and latest cumulative split. Their live ghost stays visible.
+
+Press **F9** to request a restart. When the other player presses **F9**,
+both temporary saves reset and the room code stays the same. Use
+`/room leave` to return to your original session.
+
+To run the relay locally from the repo, use `npm --prefix relay ci` and
+`npm --prefix relay start`. Two clients on the same computer can use the
+local relay by entering `/mp server ws://127.0.0.1:8765/ghosts` in both windows. For remote play, host the relay somewhere
+both players can reach over WSS. The relay supports `RELAY_HOST`, `RELAY_PORT`,
+`RELAY_TLS_CERT`, and `RELAY_TLS_KEY`. Set the cert and key together for direct
+TLS, or terminate TLS at a reverse proxy that forwards WebSocket upgrades
+to `/ghosts`.
+
 ## Volume
 
 Press `[` or `]` to lower or raise the volume by five percentage points.

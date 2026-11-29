@@ -1,9 +1,10 @@
-const { app, BrowserWindow, protocol, session, Menu, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, protocol, session, Menu, ipcMain, dialog, shell, clipboard } = require('electron');
 const { Client: RPCClient } = require('@xhayper/discord-rpc');
 const fs = require('fs');
 const path = require('path');
 const { missingGameFiles } = require('./setup/install');
 const { openGameSetup } = require('./setup/window');
+const { createMultiplayerConnection } = require('./multiplayer-connection');
 const { createReplayStore } = require('./speedrun-replays');
 const { scanMods, installStarterMods, orderMods, expandFlags, modScript } = require('./modhost');
 
@@ -67,7 +68,7 @@ app.whenReady().then(async () => {
   const allMods = noMods ? [] : scanMods([modsDir], disabledMods);
   const modOrder = orderMods(allMods);
   const flags = expandFlags(argvFlags, modOrder);       // mods can switch on other flags (--speedrun does)
-  const NO_SAVE = flags.has('no-save');
+  const launchFlags = [...flags];
   const NO_RPC = flags.has('no-rpc');
 
   const userGameDir = userFile('game');
@@ -93,7 +94,7 @@ app.whenReady().then(async () => {
   }
   let keybinds = {};
   for (const [a, c] of Object.entries(readJson(userFile('keybinds.json'), {}))) if (isPlainKey(a) && typeof c === 'string' && c) keybinds[a] = c;
-  const sessionState = {};                              // survives reloads, cleared by a full reset
+  let sessionState = {};                              // survives reloads, cleared by a full reset
   let pendingSeed = null;                               // save handed to the game on its next load
   const hostKeys = { swallow: [], capture: false };     // keys the app keeps away from the game
 
@@ -107,9 +108,14 @@ app.whenReady().then(async () => {
   ]));
 
   // --no-save / --speedrun use a throwaway in-memory session
-  const ses = NO_SAVE ? session.fromPartition('nosave') : session.defaultSession;
+  const homeSession = flags.has('no-save') ? session.fromPartition('nosave') : session.defaultSession;
+  const homeState = sessionState;
+  let ses = homeSession;
+  let raceSession;
+  let win;
+  let inRace = false;
 
-  ses.protocol.handle('game', (req) => {
+  const serveGame = (req) => {
     let rel = decodeURIComponent(new URL(req.url).pathname);
     if (rel === '/' || rel === '') rel = '/index.html';
     const file = path.normalize(path.join(gameDir, rel));
@@ -145,18 +151,28 @@ app.whenReady().then(async () => {
     }
     headers['Content-Length'] = String(body.length);
     return new Response(body, { status: 200, headers });
-  });
+  };
+  homeSession.protocol.handle('game', serveGame);
 
-  const win = new BrowserWindow({
-    width: 1280,
-    height: 720,
-    autoHideMenuBar: true,
-    webPreferences: { session: ses, preload: path.join(__dirname, 'preload.js') },
-  });
+  let pendingCommandKey = null;
+  let commandKeyGeneration = 0;
+  function clearInputCapture() {
+    hostKeys.swallow = [];
+    hostKeys.capture = false;
+    commandKeyGeneration++;
+    pendingCommandKey = null;
+  }
 
-  // ---- keys: the page tells us which keys to keep away from the game ------------
-  // Swallowed keys are handed to the page (the loader), so mods still get to react to them.
-  win.webContents.on('before-input-event', (event, input) => {
+  function makeGameWindow(target, bounds = { width: 1280, height: 720 }) {
+    const window = new BrowserWindow({
+      ...bounds, autoHideMenuBar: true,
+      webPreferences: { session: target, preload: path.join(__dirname, 'preload.js') },
+    });
+    window.webContents.on('before-input-event', onGameInput);
+    return window;
+  }
+
+  function onGameInput(event, input) {
     if (input.type !== 'keyDown' || input.isAutoRepeat) return;
     const hit = hostKeys.capture || hostKeys.swallow.some((s) =>
       s.startsWith('code:') ? input.code === s.slice(5)
@@ -164,21 +180,95 @@ app.whenReady().then(async () => {
           : false);
     if (!hit) return;
     event.preventDefault();
-    win.webContents.send('host:key', {
+    const paste = hostKeys.capture && input.key?.toLowerCase() === 'v' && !input.alt &&
+      (process.platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta) &&
+      win.webContents.getURL() === 'game://app/index.html';
+    const key = {
       key: input.key, code: input.code, control: !!input.control, meta: !!input.meta, alt: !!input.alt, shift: !!input.shift,
+    };
+    if (!paste && !pendingCommandKey) {
+      win.webContents.send('host:key', key);
+      return;
+    }
+
+    // Clipboard access is asynchronous. Queue later keys behind it so Enter sees the pasted text.
+    const generation = commandKeyGeneration;
+    const next = (pendingCommandKey ?? Promise.resolve()).then(async () => {
+      if (generation !== commandKeyGeneration) return;
+      if (paste) {
+        try {
+          const text = await clipboard.readText();
+          key.paste = typeof text === 'string' ? text.slice(0, 2048) : '';
+        } catch (err) {
+          console.warn('Command paste failed:', err.message);
+          key.paste = '';
+        }
+      }
+      if (generation === commandKeyGeneration && !win.webContents.isDestroyed() &&
+          win.webContents.getURL() === 'game://app/index.html') win.webContents.send('host:key', key);
+    }).catch((err) => console.warn('Could not forward command key:', err.message));
+    pendingCommandKey = next;
+    void next.finally(() => {
+      if (pendingCommandKey === next) pendingCommandKey = null;
     });
-  });
+  }
 
   // ---- game control ----------------------------------------------------------------
   const doReset = async ({ full, seed } = {}) => {
-    if (!NO_SAVE) return;                               // never wipe a real save
-    hostKeys.swallow = []; hostKeys.capture = false;
+    if (!flags.has('no-save') || inRace) return;         // race resets are coordinated by the relay
+    clearInputCapture();
     if (full) { for (const k of Object.keys(sessionState)) delete sessionState[k]; pendingSeed = null; }
     if (typeof seed === 'string' && seed) pendingSeed = seed;
     await win.loadURL('about:blank');                   // stops the game rewriting its save on unload
     await ses.clearStorageData();                       // wipes the in-memory session only
     win.loadURL('game://app/index.html');
   };
+
+  let raceTransition = Promise.resolve();
+
+  function switchRaceMode(enter) {
+    const operation = raceTransition.then(async () => {
+      if (win.isDestroyed() || (!enter && !inRace)) return;
+      clearInputCapture();
+      pendingSeed = null;
+      const previous = win;
+      if (enter) {
+        if (!raceSession) {
+          raceSession = session.fromPartition('multiplayer-race');
+          raceSession.protocol.handle('game', serveGame);
+        }
+        if (inRace) await previous.loadURL('about:blank');
+        await raceSession.clearStorageData();
+        sessionState = { 'multiplayer-race': true };
+      } else {
+        sessionState = homeState;
+      }
+      if (previous.isDestroyed()) return;
+      const nextSession = enter ? raceSession : homeSession;
+      const nextFlags = enter ? expandFlags([...launchFlags, 'speedrun', 'no-save', 'commands'], modOrder) : launchFlags;
+      flags.clear();
+      for (const flag of nextFlags) flags.add(flag);
+      inRace = enter;
+      if (ses !== nextSession) {
+        ses = nextSession;
+        win = makeGameWindow(ses, previous.getBounds());
+        previous.close();
+      }
+      await win.loadURL('game://app/index.html');
+    });
+    raceTransition = operation.catch(() => {});
+    return operation;
+  }
+
+  const multiplayer = createMultiplayerConnection({
+    forward: (packet) => {
+      if (win && !win.isDestroyed() && win.webContents.getURL() === 'game://app/index.html') {
+        win.webContents.send('host:race', packet);
+      }
+    },
+    reset: () => switchRaceMode(true),
+    leave: () => switchRaceMode(false).catch((err) => console.warn('Could not exit race mode:', err.message)),
+  });
 
   // ---- Discord presence: the app owns the connection, the discord mod supplies the text ----
   let rpc = null, rpcReady = false, lastActivity = null;
@@ -225,6 +315,30 @@ app.whenReady().then(async () => {
   ipcMain.on('game:quit', (e) => { if (fromGame(e)) app.quit(); });
   ipcMain.on('presence:set', (e, a) => { if (fromGame(e)) setPresence(a); });
   const fromGamePage = (e) => fromGame(e) && e.senderFrame?.url === 'game://app/index.html';
+  const canUseRace = (e) => fromGamePage(e) && modOrder.some((mod) => mod.id === 'multiplayer');
+  ipcMain.handle('race:transport', async (e, action, data) => {
+    if (!canUseRace(e)) return { error: 'Multiplayer transport is unavailable.' };
+    try {
+      if (action === 'snapshot') return { packets: multiplayer.snapshot() };
+      if (action === 'leave') { await multiplayer.disconnect(); return {}; }
+      if (action === 'connect') {
+        const supportsRace = modOrder.some((mod) => mod.id === 'speedrun' && mod.manifest.raceApi === '1');
+        if (data.hello?.mode === 'speedrun' && !supportsRace) {
+          return { error: 'Install the updated Speedrun mod to host a speedrun room.' };
+        }
+        multiplayer.connect(data.endpoint, data.hello, supportsRace);
+        return {};
+      }
+      return { error: 'Invalid multiplayer transport action.' };
+    } catch (err) { return { error: err.message }; }
+  });
+  ipcMain.on('race:packet', (e, packet) => { if (canUseRace(e)) multiplayer.send(packet); });
+  ipcMain.handle('race:copy-code', async (e, code) => {
+    if (!fromGamePage(e) || !modOrder.some((mod) => mod.id === 'multiplayer') ||
+        typeof code !== 'string' || !/^[A-F0-9]{16}$/.test(code)) return false;
+    await clipboard.writeText(code);
+    return true;
+  });
   ipcMain.handle('mods:folder', async (e) => {
     if (!fromGamePage(e)) return { error: 'Mods folder is only available in the game.' };
     const folder = userFile('mods');
@@ -285,6 +399,7 @@ app.whenReady().then(async () => {
     writeJson(userFile('mods-config.json'), { disabled: [...off] });
   });
 
+  win = makeGameWindow(ses);
   win.loadURL('game://app/index.html');
   setupWindow?.close();
 });

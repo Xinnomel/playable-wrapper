@@ -98,13 +98,15 @@
   const saveKeys = () => host.send('keys:save', Object.assign({}, bindings));
 
   // ---------------------------------------------------------------- message / command box (bottom-left)
-  let boxEl = null, boxTimer = null, buf = '';
+  let boxEl = null, boxTimer = null, buf = '', prompt = null;
+  let pendingChat = false;
+  const chatLines = [];
   const ensureBox = () => {
     if (boxEl || !document.body) return boxEl;
     boxEl = document.createElement('div');
     boxEl.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483647;display:none;padding:4px 10px;' +
       'font:600 18px/1.2 ui-monospace,Menlo,Consolas,monospace;color:#fff;background:rgba(0,0,0,.55);' +
-      'border-radius:6px;pointer-events:none;';
+      'border-radius:6px;pointer-events:none;white-space:pre-wrap;overflow-wrap:anywhere;max-width:calc(100vw - 36px);';
     document.body.appendChild(boxEl);
     return boxEl;
   };
@@ -115,9 +117,18 @@
     el.style.color = kind === 'error' ? '#ff5555' : kind === 'ok' ? '#4ade80' : '#fff';
     el.textContent = kind === 'input' ? text + '_' : text;
     el.style.display = '';
-    if (kind !== 'input') boxTimer = setTimeout(() => { el.style.display = 'none'; }, 4000);
+    if (kind !== 'input') boxTimer = setTimeout(() => { el.style.display = 'none'; }, kind === 'chat' ? 8000 : 4000);
   };
   const hideBox = () => { clearTimeout(boxTimer); if (boxEl) boxEl.style.display = 'none'; };
+
+  const showChat = (text) => {
+    const now = Date.now();
+    while (chatLines.length && now - chatLines[0].at >= 8000) chatLines.shift();
+    chatLines.push({ text, at: now });
+    if (chatLines.length > 4) chatLines.shift();
+    if (capturing) pendingChat = true;
+    else show(chatLines.map((line) => line.text).join('\n'), 'chat');
+  };
 
   // ---------------------------------------------------------------- commands
   const commands = {};
@@ -135,14 +146,49 @@
     }
   };
   const setCapture = (v) => { capturing = v; syncKeys(); };
-  const openBox = () => { buf = '/'; setCapture(true); show(buf, 'input'); };
-  const closeBox = () => { buf = ''; setCapture(false); hideBox(); };
-  const boxKey = (ev) => {                           // the app hands us every key while the box is open
+  const renderBoxInput = () => show(prompt ? prompt.label + ': ' + buf : buf, 'input');
+  const openBox = () => { buf = '/'; setCapture(true); renderBoxInput(); };
+  const openPrompt = (label, submit, limit) => {
+    if (capturing) return false;
+    prompt = { label, submit, limit };
+    buf = '';
+    setCapture(true);
+    renderBoxInput();
+    return true;
+  };
+  const closeBox = () => {
+    buf = '';
+    prompt = null;
+    setCapture(false);
+    hideBox();
+    if (pendingChat) {
+      pendingChat = false;
+      show(chatLines.map((line) => line.text).join('\n'), 'chat');
+    }
+  };
+  const boxKey = (ev) => {
     if (ev.key === 'Escape') return closeBox();
-    if (ev.key === 'Enter') { const text = buf; closeBox(); return runCommand(text); }
-    if (ev.key === 'Backspace') { buf = buf.slice(0, -1); if (!buf) return closeBox(); }
-    else if (ev.key.length === 1 && !ev.control && !ev.meta) buf += ev.key;
-    show(buf, 'input');
+    if (ev.key === 'Enter') {
+      const text = buf;
+      const submit = prompt?.submit;
+      closeBox();
+      if (!submit) return runCommand(text);
+      if (text.trim()) {
+        const result = submit(text);
+        if (result?.error) show(result.error, 'error');
+      }
+      return;
+    }
+    const limit = prompt?.limit ?? 2048;
+    if (typeof ev.paste === 'string') {
+      const text = ev.paste.replace(/[\s\u0000-\u001f\u007f]+/g, ' ');
+      buf += !prompt && buf === '/' ? text.trimStart().replace(/^\//, '') : text;
+      buf = buf.slice(0, limit);
+    } else if (ev.key === 'Backspace') {
+      buf = buf.slice(0, -1);
+      if (!prompt && !buf) return closeBox();
+    } else if (ev.key.length === 1 && !ev.control && !ev.meta && buf.length < limit) buf += ev.key;
+    renderBoxInput();
   };
 
   // Keys the app swallowed so the game never sees them (the "/" opener, swallowed actions, typing)
@@ -176,6 +222,17 @@
   const save = { onLoad: (f) => { hooks.load.push(f); }, onSave: (f) => { hooks.save.push(f); }, raw: getSaveRaw };
   const presence = { set: (activity) => host.send('presence:set', activity) };
 
+  const localReset = flags.has('commands') && flags.has('no-save')
+    ? { defaultCode: 'F9', swallow: true, onDown: () => game.reset({ full: true }), owner: 'core' }
+    : null;
+  const setRoomReset = (handler) => {
+    if (handler) actions.reset = { defaultCode: 'F9', swallow: true, onDown: handler, owner: 'multiplayer' };
+    else if (localReset) actions.reset = localReset;
+    else delete actions.reset;
+    if (actions.reset && !bindings.reset) bindings.reset = 'F9';
+    queueSync();
+  };
+
   const makeApi = (id) => ({
     id,
     flags: { has: (name) => flags.has(name) },
@@ -196,9 +253,18 @@
     storage: storageFor(id),
     session, game, save, presence,
     ...(id === 'debug' && { versions: { wrapper: S.wrapperVersion, game: S.gameVersion } }),
+    ...(id === 'multiplayer' && {
+      copyRoomCode: (code) => host.invoke('race:copy-code', code),
+      ...(typeof host.onRace === 'function' && {
+        race: {
+          onPacket: host.onRace, request: (action, data) => host.invoke('race:transport', action, data),
+          send: (packet) => host.send('race:packet', packet), setReset: setRoomReset,
+        },
+      }),
+    }),
     ...(id === 'replay-probe' && { replays: (action, data) => host.invoke('speedrun:replays', action, data) }),
     ...(id === 'speedrun' && { exportRun: (run) => host.invoke('speedrun:export', run) }),
-    ui: { message: show },
+    ui: { message: show, chat: showChat, prompt: openPrompt },
     log: (...a) => console.log('[mod:' + id + ']', ...a),
   });
 
@@ -246,11 +312,5 @@
     return { error: 'usage: /mods [list | folder | enable <id> | disable <id>]' };
   }, 'list, open the folder, enable or disable mods');
 
-  // Full reset (game + save + practice mode): F9, rebindable. Only where it is allowed: a throwaway session with commands on.
-  if (flags.has('commands') && flags.has('no-save')) {
-    actions.reset = { defaultCode: 'F9', swallow: true, onDown: () => game.reset({ full: true }), owner: 'core' };
-    if (!bindings.reset) bindings.reset = 'F9';
-  }
-
-  queueSync();
+  setRoomReset(null);
 })();

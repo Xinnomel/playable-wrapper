@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           ghosts-api
 // @name         Ghosts API
-// @version      1.0.0
+// @version      1.0.4
 // @apiVersion   1
 // @description  Samples local actors and renders collision-free ghosts for other mods.
 // ==/SunnyMod==
@@ -9,7 +9,7 @@
 const BUILD_HASH = '51565ebbc0fc821d0b0606f5a640587123fda7a5bd9cc8457add2db04c0c635f';
 const BUILD_LENGTH = 22394900;
 const HOOKS = new Map([[38265, 'replayPlayer'], [38703, 'replayCameraRig']]);
-const FIELDS = { current: 36, nearby: 76, parked: 80, traffic: 84 };
+const FIELDS = { current: 36, nearby: 76, parked: 80, traffic: 84, jackable: 88 };
 const GETTERS = {
   replayTransform: 573, replayPosition: 641, replayRotation: 1099,
   replayMainCamera: 2543, replayProject: 43205,
@@ -121,51 +121,142 @@ function instrument(bytes) {
 
 const nativeInstantiate = WebAssembly.instantiate;
 const nativeStreaming = WebAssembly.instantiateStreaming;
+const nativeCompile = WebAssembly.compile;
+const nativeCompileStreaming = WebAssembly.compileStreaming;
+const NativeInstance = WebAssembly.Instance;
+const NativeModule = WebAssembly.Module;
+const moduleSources = new WeakMap();
 let replay;
 let probeStatus = 'Waiting for the game to load.';
 
-async function loadForProbe(bytes, imports) {
-  try {
-    const hash = await crypto.subtle.digest('SHA-256', bytes);
-    const hex = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
-    if (hex !== BUILD_HASH) {
-      probeStatus = 'This game build is unsupported by the replay test.';
-    } else {
-      const patched = instrument(bytes);
-      const result = await nativeInstantiate.call(WebAssembly, patched, imports);
-      replay = result.instance.exports;
-      probeStatus = 'Replay probe is ready.';
-      return result;
-    }
-  } catch (err) {
-    probeStatus = 'Replay probe could not attach. See the console.';
-    api.log(err);
-  }
-  return nativeInstantiate.call(WebAssembly, bytes, imports);
+function byteView(source) {
+  if (ArrayBuffer.isView(source)) return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+  if (source instanceof ArrayBuffer) return new Uint8Array(source);
+  return null;
 }
 
-WebAssembly.instantiate = function (source, imports) {
-  if (source instanceof ArrayBuffer && source.byteLength === BUILD_LENGTH) {
-    return loadForProbe(new Uint8Array(source), imports);
+function looksLikeWasm(bytes) {
+  return bytes?.[0] === 0 && bytes[1] === 97 && bytes[2] === 115 && bytes[3] === 109;
+}
+
+async function prepareWasm(bytes, identified = false) {
+  if (!looksLikeWasm(bytes)) return null;
+  if (bytes.byteLength !== BUILD_LENGTH) {
+    if (identified && !replay) probeStatus = 'Unsupported game WASM size (' + bytes.byteLength + ' bytes).';
+    return null;
   }
-  if (ArrayBuffer.isView(source) && source.byteLength === BUILD_LENGTH) {
-    return loadForProbe(new Uint8Array(source.buffer, source.byteOffset, source.byteLength), imports);
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  const hex = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  if (hex !== BUILD_HASH) {
+    if (!replay) probeStatus = 'This game build is unsupported by Ghosts API.';
+    return null;
   }
-  return nativeInstantiate.apply(this, arguments);
+  return instrument(bytes);
+}
+
+function attachInstance(result) {
+  const exports = (result.instance || result).exports;
+  if (exports?.replayPlayer && exports.replayCameraRig && exports.replayTransform) {
+    replay = exports;
+    probeStatus = 'Ghosts API is ready.';
+  }
+  return result;
+}
+
+function reportAttachError(err) {
+  if (!replay) probeStatus = 'Ghosts API could not attach. See the console.';
+  api.log(err);
+}
+
+async function instantiateBytes(source, imports, identified = false) {
+  try {
+    const patched = await prepareWasm(byteView(source), identified);
+    if (patched) return attachInstance(await nativeInstantiate.call(WebAssembly, patched, imports));
+  } catch (err) {
+    reportAttachError(err);
+  }
+  return nativeInstantiate.call(WebAssembly, source, imports);
+}
+
+WebAssembly.instantiate = async function (source, imports) {
+  const bytes = byteView(source);
+  if (bytes?.byteLength === BUILD_LENGTH) return instantiateBytes(source, imports);
+
+  // Instantiation with a compiled Module returns an Instance directly.
+  const original = source instanceof NativeModule && moduleSources.get(source);
+  if (original) {
+    const result = await instantiateBytes(original, imports);
+    return result.instance;
+  }
+  return attachInstance(await nativeInstantiate.call(this, source, imports));
 };
+
+if (nativeCompile) {
+  WebAssembly.compile = async function (source, ...options) {
+    const bytes = byteView(source);
+    if (bytes?.byteLength === BUILD_LENGTH) {
+      try {
+        const patched = await prepareWasm(bytes);
+        if (patched) return await nativeCompile.call(this, patched, ...options);
+      } catch (err) {
+        reportAttachError(err);
+      }
+    }
+    return nativeCompile.call(this, source, ...options);
+  };
+}
+
+// These also cover Unity/browser paths that compile first and instantiate later.
+WebAssembly.Module = new Proxy(NativeModule, {
+  construct(target, args, newTarget) {
+    const module = Reflect.construct(target, args, newTarget);
+    const bytes = byteView(args[0]);
+    if (bytes?.byteLength === BUILD_LENGTH) moduleSources.set(module, bytes.slice());
+    return module;
+  },
+});
+WebAssembly.Instance = new Proxy(NativeInstance, {
+  construct(target, args, newTarget) {
+    return attachInstance(Reflect.construct(target, args, newTarget));
+  },
+});
+
+async function inspectStream(source) {
+  const response = await source;
+  const named = /\/SunnyBay-Playgama\.wasm(?:\.unityweb)?(?:[?#]|$)/i.test(response.url);
+  const anonymous = !response.url || response.url.startsWith('blob:');
+  const binType = /^application\/wasm(?:;|$)/i.test(response.headers.get('Content-Type') || '');
+  if (!response.ok || !(named || anonymous || binType)) return { response, bytes: null, named };
+  // Inspect a clone. The original response stays usable for Unity's normal fallback.
+  const bytes = new Uint8Array(await response.clone().arrayBuffer());
+  return { response, bytes, named };
+}
 
 if (nativeStreaming) {
   WebAssembly.instantiateStreaming = async function (source, imports) {
     const response = await source;
-    if (!response.ok || !/\/SunnyBay-Playgama\.wasm(?:\.unityweb)?(?:[?#]|$)/i.test(response.url)) {
-      return nativeStreaming.call(this, response, imports);
+    try {
+      const { bytes, named } = await inspectStream(response);
+      const patched = bytes && await prepareWasm(bytes, named);
+      if (patched) return attachInstance(await nativeInstantiate.call(WebAssembly, patched, imports));
+    } catch (err) {
+      reportAttachError(err);
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength !== BUILD_LENGTH) {
-      // Let Unity handle compression and its standard non-streaming fallback.
-      return nativeStreaming.call(this, new Response(bytes, { headers: response.headers }), imports);
+    return attachInstance(await nativeStreaming.call(this, response, imports));
+  };
+}
+
+if (nativeCompileStreaming) {
+  WebAssembly.compileStreaming = async function (source, ...options) {
+    const response = await source;
+    try {
+      const { bytes, named } = await inspectStream(response);
+      const patched = bytes && await prepareWasm(bytes, named);
+      if (patched) return await nativeCompile.call(WebAssembly, patched, ...options);
+    } catch (err) {
+      reportAttachError(err);
     }
-    return loadForProbe(bytes, imports);
+    return nativeCompileStreaming.call(this, response, ...options);
   };
 }
 
@@ -242,6 +333,14 @@ const CAR_EDGES = [
   [0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7],
   [8,9],[9,10],[10,11],[11,8],[4,8],[5,9],[6,10],[7,11],[6,12],[7,12],
 ];
+const SOLID_VEHICLE_FALLBACK = {
+  vertices: Float32Array.from(CAR_POINTS.flat()),
+  triangles: Uint32Array.of(
+    0,1,2, 0,2,3, 0,4,5, 0,5,1, 1,5,6, 1,6,2, 2,6,7, 2,7,3, 3,7,4, 3,4,0,
+    4,5,9, 4,9,8, 5,6,10, 5,10,9, 6,7,12, 6,7,11, 6,11,10, 7,4,8, 7,8,11,
+    8,9,10, 8,10,11,
+  ),
+};
 const PLAYER_EDGES = [[0,1],[1,2],[2,3],[1,4],[4,5],[5,6],[4,7],[7,8],[2,9],[2,10],[9,11],[11,10]];
 const WALKING_POINTS = [
   [0,1.4,0],[0,1.2,0],[-0.22,1.1,0],[-0.32,0.75,0],[0,0.75,0],[-0.16,0.4,0],
@@ -314,12 +413,16 @@ function drawGhost(ghost, a, b, fraction, timestamp) {
     const rigCamera = rig && heap[(rig + 8) / 4] && heap[(rig + 20) / 4];
     const camera = (rigCamera && heap[(rigCamera + 8) / 4] && rigCamera) || replay.replayMainCamera(0);
     if (camera) {
-      const project = (point) => {
+      const projectRaw = (point) => {
         new Float32Array(replay.Vi.buffer, scratch, 3).set(point);
         replay.replayProject(scratch + 16, camera, scratch, 0);
         const [x, y, depth] = new Float32Array(replay.Vi.buffer, scratch + 16, 3);
-        if (depth <= 0.1 || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(depth)) return null;
-        return [x * rect.width / surface.width, rect.height - y * rect.height / surface.height];
+        if (![x, y, depth].every(Number.isFinite)) return null;
+        return [x * rect.width / surface.width, rect.height - y * rect.height / surface.height, depth];
+      };
+      const project = (point) => {
+        const projected = projectRaw(point);
+        return projected && projected[2] > 0.1 ? projected.slice(0, 2) : null;
       };
       const car = blendPose(a.vehicle, b?.vehicle, fraction);
       if (a.vehicle) selectPlaybackModel(ghost, Object.hasOwn(a.vehicle, 'model') ? a.vehicle.model : ghost.legacyModel);
@@ -333,21 +436,37 @@ function drawGhost(ghost, a, b, fraction, timestamp) {
           api.ui.message('Car model unavailable. Showing the wireframe.', 'error');
         }
       }
-      if (!ghost.car) drawShape(context, CAR_POINTS, CAR_EDGES, car, project, '#60edff');
+      if (!ghost.car) drawShape(context, CAR_POINTS, CAR_EDGES, car, project, ghost.carColor || '#60edff');
       const playerFraction = b?.inVehicle === a.inVehicle ? fraction : 0;
       const player = blendPose(a.player, b?.player, playerFraction);
-      if (playerVisible(ghost, player, a.inVehicle, camera, scratch, timestamp)) {
+      const visible = playerVisible(ghost, player, a.inVehicle, camera, scratch, timestamp);
+      if (visible) {
         if (!drawAnimatedPlayer(ghost, a, b, playerFraction, player, camera, scratch, rect, width, height)) {
-          drawShape(context, a.inVehicle ? SEATED_POINTS : WALKING_POINTS, PLAYER_EDGES, player, project, '#ffd580');
+          drawShape(context, a.inVehicle ? SEATED_POINTS : WALKING_POINTS, PLAYER_EDGES, player, project, ghost.playerColor || '#ffd580');
         }
       } else if (ghost.player) {
         drawCar(ghost.player.overlay, null, camera, scratch, rect, width, height);
       }
+      if (!ghost.playerLabel) return;
+      const anchor = projectRaw(worldPoint(player, [0, a.inVehicle ? 1.45 : 1.75, 0]));
+      if (!anchor || anchor[2] <= 0.1) return 'behind camera';
+      const [x, y] = anchor;
+      if (x < 0 || y < 0 || x > rect.width || y > rect.height) return 'off-screen';
+      if (!visible) return 'blocked by scenery';
+      context.font = '600 14px system-ui, sans-serif';
+      context.textAlign = 'center';
+      context.fillStyle = ghost.playerColor || '#ffd580';
+      context.fillText(ghost.playerLabel, x, Math.max(15, y));
+      return 'in view';
     }
   }
+  return 'camera unavailable';
 }
 
-function createGhost({ playerRig = null, legacyModel = null } = {}) {
+function createGhost({
+  playerRig = null, legacyModel = null, solidVehicleFallback = false,
+  playerLabel = null, playerColor = null, carColor = null,
+} = {}) {
   if (!replay) throw new Error(probeStatus);
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
@@ -356,12 +475,17 @@ function createGhost({ playerRig = null, legacyModel = null } = {}) {
   if (!scratch) throw new Error('Could not allocate ghost playback space.');
   canvas.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;';
   document.body.appendChild(canvas);
-  const ghost = { canvas, context, scratch, legacyModel };
+  const hex = /^#[a-f0-9]{6}$/i;
+  const ghost = {
+    canvas, context, scratch, legacyModel, solidVehicleFallback, playerLabel,
+    playerColor: typeof playerColor === 'string' && hex.test(playerColor) ? playerColor : null,
+    carColor: typeof carColor === 'string' && hex.test(carColor) ? carColor : null,
+  };
 
   if (playerRig) {
     try {
       const skin = getPlayerSkin(replay.replayPlayer.value >>> 0, playerRig);
-      ghost.player = { ...skin, overlay: createCarOverlay(skin, true), cache: new Map() };
+      ghost.player = { ...skin, overlay: createCarOverlay(skin, true, ghost.playerColor), cache: new Map() };
     } catch (err) {
       api.log(err);
       api.ui.message('Player model unavailable with this rig. Showing the wireframe.', 'error');
@@ -406,14 +530,13 @@ function saveModels() {
 loadModels(api.storage.get('car-models', []));
 
 function selectPlaybackModel(ghost, id) {
-  const model = carModels.get(id);
-  if (!model && !ghost.car) return;
-  if (ghost.model === id) return;
+  const model = carModels.get(id) || (ghost.solidVehicleFallback ? SOLID_VEHICLE_FALLBACK : null);
+  if (ghost.model === model) return;
   removeCarOverlay(ghost.car);
   ghost.car = null;
-  ghost.model = id;
+  ghost.model = model;
   if (model) {
-    try { ghost.car = createCarOverlay(model); }
+    try { ghost.car = createCarOverlay(model, false, ghost.carColor); }
     catch (err) { api.log(err); }
   }
 }
@@ -455,7 +578,10 @@ function rememberCar(vehicle, manual = false) {
 setInterval(() => {
   if (!replay || document.hidden) return;
   const player = replay.replayPlayer.value >>> 0;
-  if (validUnityObject(player)) rememberCar(heapPointer(player, FIELDS.current));
+  if (!validUnityObject(player)) return;
+  for (const offset of [FIELDS.current, FIELDS.nearby, FIELDS.jackable]) {
+    rememberCar(heapPointer(player, offset));
+  }
 }, 500);
 
 function heapPointer(base, offset) {
@@ -529,7 +655,7 @@ function compileShader(gl, type, source) {
   return shader;
 }
 
-function createCarOverlay({ vertices, triangles }, player = false) {
+function createCarOverlay({ vertices, triangles }, player = false, color = null) {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'position:fixed;pointer-events:none;opacity:0.5;z-index:' +
     (player ? '2147483646' : '2147483645') + ';';
@@ -566,7 +692,9 @@ function createCarOverlay({ vertices, triangles }, player = false) {
   gl.deleteShader(fragment);
   gl.useProgram(program);
   gl.enable(gl.DEPTH_TEST);
-  gl.uniform3fv(gl.getUniformLocation(program, 'tint'), player ? [1, 0.74, 0.28] : [0.22, 0.83, 1]);
+  const tint = color ? [1, 3, 5].map((index) => parseInt(color.slice(index, index + 2), 16) / 255)
+    : player ? [1, 0.74, 0.28] : [0.22, 0.83, 1];
+  gl.uniform3fv(gl.getUniformLocation(program, 'tint'), tint);
 
   const vertexBuffer = gl.createBuffer();
   const indexBuffer = gl.createBuffer();
@@ -816,7 +944,12 @@ const ghosts = Object.freeze({
   version: 1,
   build: BUILD_HASH,
   maxBones: MAX_BONES,
-  status: () => probeStatus,
+  status: () => {
+    if (!replay && window.unityInstance && probeStatus === 'Waiting for the game to load.') {
+      return 'Unity loaded before Ghosts API attached. Restart and check the installed Ghosts API.';
+    }
+    return probeStatus;
+  },
   isAttached: () => Boolean(replay),
   hasPlayer: () => Boolean(replay?.replayPlayer.value),
   createSampler,

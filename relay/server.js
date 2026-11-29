@@ -1,0 +1,197 @@
+const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
+const { randomBytes } = require('node:crypto');
+const { WebSocket, WebSocketServer } = require('ws');
+const { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance, sanitizeChat, sanitizeRaceSplit } = require('./protocol');
+
+function createRelay({ tls } = {}) {
+  const rooms = new Map();
+  const handleRequest = (req, res) => {
+    const alive = req.method === 'GET' && req.url === '/health';
+    res.writeHead(alive ? 200 : 404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(alive ? 'ok\n' : 'Not found\n');
+  };
+  const server = tls ? https.createServer(tls, handleRequest) : http.createServer(handleRequest);
+  const sockets = new WebSocketServer({
+    server, path: '/ghosts', maxPayload: MAX_MESSAGE_BYTES, perMessageDeflate: false,
+  });
+
+  function send(socket, packet) {
+    if (socket.readyState === WebSocket.OPEN && socket.bufferedAmount < MAX_MESSAGE_BYTES * 4) {
+      socket.send(JSON.stringify(packet));
+    }
+  }
+
+  function updateRoom(room) {
+    for (const player of room.players) send(player, { type: 'presence', players: room.players.size });
+  }
+
+  function broadcast(room, packet) {
+    for (const racer of room.players) send(racer, packet);
+  }
+
+  function resetRace(room) {
+    room.round++;
+    room.phase = 'loading';
+    room.ready.clear();
+    room.votes.clear();
+    broadcast(room, { type: 'race-reset', round: room.round });
+  }
+
+  sockets.on('connection', (socket) => {
+    socket.on('error', () => {});
+    if (sockets.clients.size > 200) {
+      socket.close(1013, 'Relay is full');
+      return;
+    }
+    const handshakeLimit = setTimeout(() => socket.close(1008, 'Room request timed out'), 10_000);
+    let room;
+    let alive = true;
+    let windowStarted = Date.now();
+    let messages = 0;
+    let chatTimes = [];
+    socket.on('pong', () => { alive = true; });
+    const heartbeat = setInterval(() => {
+      if (!alive) return socket.terminate();
+      alive = false;
+      if (socket.readyState === WebSocket.OPEN) socket.ping();
+    }, 15_000);
+
+    function reject(message) {
+      send(socket, { type: 'error', message });
+      socket.close(1008, 'Room request rejected');
+    }
+
+    socket.on('message', (raw, binary) => {
+      if (Date.now() - windowStarted >= 1000) {
+        windowStarted = Date.now();
+        messages = 0;
+      }
+      if (binary || ++messages > 30) return socket.close(1008, 'Invalid message rate or encoding');
+      let packet;
+      try { packet = JSON.parse(raw.toString('utf8')); } catch { return reject('Invalid room message.'); }
+      if (!packet || typeof packet !== 'object') return reject('Invalid room message.');
+      if (!room) {
+        if (packet.version !== VERSION || typeof packet.build !== 'string' || !BUILD_PATTERN.test(packet.build)) {
+          return reject('Incompatible multiplayer protocol or game build.');
+        }
+        let key;
+        if (packet.type === 'host') {
+          if (rooms.size >= 100) return reject('Relay is full. Try again later.');
+          do { key = randomBytes(8).toString('hex').toUpperCase(); } while (rooms.has(key));
+          const mode = packet.mode === 'speedrun' ? 'speedrun' : 'free';
+          if (mode === 'speedrun' && packet.race !== true) return reject('This wrapper cannot host speedrun rooms.');
+          room = { key, build: packet.build, mode, players: new Set(), round: 0,
+            ready: new Set(), votes: new Set(), phase: 'waiting' };
+          rooms.set(key, room);
+        } else if (packet.type === 'join' && typeof packet.code === 'string' && CODE_PATTERN.test(packet.code)) {
+          room = rooms.get(packet.code);
+          if (!room) return reject('Room not found. Check the relay address and code.');
+          if (room.mode === 'speedrun' && packet.race !== true) {
+            room = null;
+            return reject('Install the updated wrapper and Speedrun mod to join this race.');
+          }
+          if (room.players.size >= 2 || room.build !== packet.build) {
+            const reason = room.players.size >= 2 ? 'This room already has two racers.' : 'The racers need the same game build.';
+            room = null;
+            return reject(reason);
+          }
+        } else {
+          return reject('Host or join a private room first.');
+        }
+        clearTimeout(handshakeLimit);
+        room.players.add(socket);
+        send(socket, { type: 'room', code: room.key, build: room.build, chat: true, mode: room.mode });
+        updateRoom(room);
+        if (room.mode === 'speedrun' && room.players.size === 2) resetRace(room);
+        return;
+      }
+
+      if (['race-ready', 'race-vote', 'race-split'].includes(packet.type)) {
+        if (room.mode !== 'speedrun' || room.players.size !== 2 || packet.round !== room.round) return;
+        if (packet.type === 'race-ready' && room.phase === 'loading') {
+          room.ready.add(socket);
+          if (room.ready.size === 2) {
+            room.phase = 'running';
+            broadcast(room, { type: 'race-go', round: room.round });
+          }
+        }
+        if (packet.type === 'race-vote' && room.phase === 'running') {
+          room.votes.add(socket);
+          if (room.votes.size === 2) resetRace(room);
+          else {
+            for (const racer of room.players) send(racer, { type: 'race-vote', round: room.round, own: racer === socket });
+          }
+        }
+        if (packet.type === 'race-split' && room.phase === 'running') {
+          const split = sanitizeRaceSplit(packet);
+          if (split) for (const racer of room.players) {
+            if (racer !== socket) send(racer, { type: 'race-split', round: room.round, ...split });
+          }
+        }
+        return;
+      }
+
+      if (packet.type === 'chat') {
+        const text = sanitizeChat(packet.text);
+        if (!text || room.players.size !== 2) {
+          send(socket, { type: 'chat-error', message: 'Chat needs two racers and a message up to 280 characters.' });
+          return;
+        }
+        const now = Date.now();
+        chatTimes = chatTimes.filter((time) => now - time < 5000);
+        if (chatTimes.length >= 4) {
+          send(socket, { type: 'chat-error', message: 'Slow down before sending more chat.' });
+          return;
+        }
+        chatTimes.push(now);
+        const username = sanitizeAppearance({ username: packet.username }).username;
+        for (const peer of room.players) send(peer, { type: 'chat', text, username, own: peer === socket });
+        return;
+      }
+
+      if (packet.type !== 'pose') return reject('Unexpected room message.');
+      const sample = sanitizeFrame(packet.frame, packet.playerRig);
+      if (!sample) return reject('Invalid ghost pose.');
+      for (const peer of room.players) {
+        if (peer !== socket) send(peer, { type: 'pose', ...sample, appearance: sanitizeAppearance(packet.appearance) });
+      }
+    });
+
+    socket.once('close', () => {
+      clearTimeout(handshakeLimit);
+      clearInterval(heartbeat);
+      if (!room) return;
+      room.players.delete(socket);
+      room.ready.clear();
+      room.votes.clear();
+      room.phase = 'waiting';
+      if (room.players.size) updateRoom(room);
+      else rooms.delete(room.key);
+    });
+  });
+
+  function close() {
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
+    return new Promise((resolve) => server.close(resolve));
+  }
+
+  return { server, close };
+}
+
+if (require.main === module) {
+  const host = process.env.RELAY_HOST || '127.0.0.1';
+  const port = Number(process.env.RELAY_PORT || 8765);
+  const cert = process.env.RELAY_TLS_CERT;
+  const key = process.env.RELAY_TLS_KEY;
+  if (Boolean(cert) !== Boolean(key)) throw new Error('Set both RELAY_TLS_CERT and RELAY_TLS_KEY for WSS.');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid RELAY_PORT.');
+  const tls = cert && { cert: fs.readFileSync(cert), key: fs.readFileSync(key) };
+  const { server, close } = createRelay({ tls });
+  server.listen(port, host, () => console.log('Ghost relay listening on ' + host + ':' + port + '/ghosts'));
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void close());
+}
+
+module.exports = { createRelay };

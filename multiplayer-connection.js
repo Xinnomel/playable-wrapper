@@ -27,9 +27,12 @@ function createMultiplayerConnection({ forward, reset, leave, Socket = WebSocket
       let packet;
       try { packet = JSON.parse(event.data); } catch { return; }
       if (!packet || typeof packet !== 'object') return;
-      if (packet.type === 'room') state.room = packet;
+      if (packet.type === 'room') {
+        state.room = packet;
+        if (packet.lobby && Number.isSafeInteger(packet.round) && packet.round >= 0) state.round = packet.round;
+      }
       if (packet.type === 'presence') state.presence = packet;
-      if (state.room?.mode === 'speedrun') {
+      if (state.room?.mode === 'speedrun' && (!hello.lobby || state.room.lobby === true)) {
         if (packet.type === 'race-reset' && Number.isSafeInteger(packet.round) && packet.round > state.round) {
           state.round = packet.round;
           state.phase = packet;
@@ -66,7 +69,8 @@ function createMultiplayerConnection({ forward, reset, leave, Socket = WebSocket
     snapshot() {
       if (!active?.room) return [];
       const start = active.phase?.type === 'race-go' ? { type: 'race-reset', round: active.round } : null;
-      return [active.room, active.presence, start, active.phase].filter(Boolean).map((packet) => JSON.stringify(packet));
+      const room = !active.phase && active.room.lobby ? { ...active.room, round: active.round } : active.room;
+      return [room, active.presence, start, active.phase].filter(Boolean).map((packet) => JSON.stringify(packet));
     },
     send(data) {
       const socket = active?.socket;

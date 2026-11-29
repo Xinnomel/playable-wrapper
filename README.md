@@ -13,7 +13,7 @@ It's funny, this game is surprisingly good for speedrunning & preservation is co
 Currently, you can only mod the game with the JavaScript modloader included in the wrapper. In the future, I'll make a C# Loader similar to Harmony.
 There is some documentation for JSModloader in [ModsREADME.md](mods/JSModloaderDocumentation.md) (Thanks Claude)
 
-*## Installing and editing mods*
+## *Installing and editing mods*
 
 *On the first launch with mods enabled, the wrapper copies the starter mods into your
 personal mods folder. With commands enabled, use `/mods folder` to open it.

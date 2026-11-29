@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           ghosts-api
 // @name         Ghosts API
-// @version      1.0.1
+// @version      1.0.2
 // @apiVersion   1
 // @description  Samples local actors and renders collision-free ghosts for other mods.
 // ==/SunnyMod==
@@ -322,12 +322,16 @@ function drawGhost(ghost, a, b, fraction, timestamp) {
     const rigCamera = rig && heap[(rig + 8) / 4] && heap[(rig + 20) / 4];
     const camera = (rigCamera && heap[(rigCamera + 8) / 4] && rigCamera) || replay.replayMainCamera(0);
     if (camera) {
-      const project = (point) => {
+      const projectRaw = (point) => {
         new Float32Array(replay.Vi.buffer, scratch, 3).set(point);
         replay.replayProject(scratch + 16, camera, scratch, 0);
         const [x, y, depth] = new Float32Array(replay.Vi.buffer, scratch + 16, 3);
-        if (depth <= 0.1 || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(depth)) return null;
-        return [x * rect.width / surface.width, rect.height - y * rect.height / surface.height];
+        if (![x, y, depth].every(Number.isFinite)) return null;
+        return [x * rect.width / surface.width, rect.height - y * rect.height / surface.height, depth];
+      };
+      const project = (point) => {
+        const projected = projectRaw(point);
+        return projected && projected[2] > 0.1 ? projected.slice(0, 2) : null;
       };
       const car = blendPose(a.vehicle, b?.vehicle, fraction);
       if (a.vehicle) selectPlaybackModel(ghost, Object.hasOwn(a.vehicle, 'model') ? a.vehicle.model : ghost.legacyModel);
@@ -344,18 +348,31 @@ function drawGhost(ghost, a, b, fraction, timestamp) {
       if (!ghost.car) drawShape(context, CAR_POINTS, CAR_EDGES, car, project, '#60edff');
       const playerFraction = b?.inVehicle === a.inVehicle ? fraction : 0;
       const player = blendPose(a.player, b?.player, playerFraction);
-      if (playerVisible(ghost, player, a.inVehicle, camera, scratch, timestamp)) {
+      const visible = playerVisible(ghost, player, a.inVehicle, camera, scratch, timestamp);
+      if (visible) {
         if (!drawAnimatedPlayer(ghost, a, b, playerFraction, player, camera, scratch, rect, width, height)) {
           drawShape(context, a.inVehicle ? SEATED_POINTS : WALKING_POINTS, PLAYER_EDGES, player, project, '#ffd580');
         }
       } else if (ghost.player) {
         drawCar(ghost.player.overlay, null, camera, scratch, rect, width, height);
       }
+      if (!ghost.playerLabel) return;
+      const anchor = projectRaw(worldPoint(player, [0, a.inVehicle ? 1.45 : 1.75, 0]));
+      if (!anchor || anchor[2] <= 0.1) return 'behind camera';
+      const [x, y] = anchor;
+      if (x < 0 || y < 0 || x > rect.width || y > rect.height) return 'off-screen';
+      if (!visible) return 'blocked by scenery';
+      context.font = '600 14px system-ui, sans-serif';
+      context.textAlign = 'center';
+      context.fillStyle = '#ffd580';
+      context.fillText(ghost.playerLabel, x, Math.max(15, y));
+      return 'in view';
     }
   }
+  return 'camera unavailable';
 }
 
-function createGhost({ playerRig = null, legacyModel = null, solidVehicleFallback = false } = {}) {
+function createGhost({ playerRig = null, legacyModel = null, solidVehicleFallback = false, playerLabel = null } = {}) {
   if (!replay) throw new Error(probeStatus);
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
@@ -364,7 +381,7 @@ function createGhost({ playerRig = null, legacyModel = null, solidVehicleFallbac
   if (!scratch) throw new Error('Could not allocate ghost playback space.');
   canvas.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;';
   document.body.appendChild(canvas);
-  const ghost = { canvas, context, scratch, legacyModel, solidVehicleFallback };
+  const ghost = { canvas, context, scratch, legacyModel, solidVehicleFallback, playerLabel };
 
   if (playerRig) {
     try {

@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           multiplayer
 // @name         Multiplayer ghosts
-// @version      1.0.3
+// @version      1.0.4
 // @apiVersion   1
 // @description  Share a collision-free ghost with one racer in a private relay room.
 // @dependencies ghosts-api
@@ -41,6 +41,7 @@ function resetPeer(state) {
   state.ghostRig = null;
   state.peerRig = null;
   state.samples.length = 0;
+  state.view = null;
 }
 
 function disconnect(message, kind = 'ok') {
@@ -67,17 +68,28 @@ function validPose(value) {
 }
 
 function acceptPose(state, { frame, playerRig }) {
-  if (state.players !== 2 || !validPose(frame?.player) || typeof frame.inVehicle !== 'boolean') return;
+  if (state.players !== 2) return;
+  if (!validPose(frame?.player) || typeof frame.inVehicle !== 'boolean') {
+    state.rejected++;
+    return;
+  }
   if (frame.vehicle !== null && (!validPose(frame.vehicle) ||
-      (frame.vehicle.model != null && (typeof frame.vehicle.model !== 'string' || frame.vehicle.model.length > 128)))) return;
+      (frame.vehicle.model != null && (typeof frame.vehicle.model !== 'string' || frame.vehicle.model.length > 128)))) {
+    state.rejected++;
+    return;
+  }
 
   if (frame.playerBones != null) {
     const bones = frame.playerBones;
-    if (!Number.isInteger(playerRig?.count) || playerRig.count < 1 || playerRig.count > ghosts.maxBones ||
-        typeof playerRig.signature !== 'string' || !/^[a-f0-9]{1,8}$/.test(playerRig.signature) ||
-        typeof bones !== 'string' || bones.length !== playerRig.count * 64 || !/^[a-z0-9+/]+$/i.test(bones)) return;
-    state.peerRig = playerRig;
+    if (Number.isInteger(playerRig?.count) && playerRig.count >= 1 && playerRig.count <= ghosts.maxBones &&
+        typeof playerRig.signature === 'string' && /^[a-f0-9]{1,8}$/.test(playerRig.signature) &&
+        typeof bones === 'string' && bones.length === playerRig.count * 64 && /^[a-z0-9+/]+$/i.test(bones)) {
+      state.peerRig = playerRig;
+    } else {
+      delete frame.playerBones;
+    }
   }
+  state.received++;
 
   const now = performance.now();
   const previous = state.samples.at(-1);
@@ -94,6 +106,7 @@ function drawPeer(state, timestamp) {
   if (!samples.length || !ghosts.hasPlayer()) return;
   if (timestamp - samples.at(-1).at > STALE_MS) {
     resetPeer(state);
+    state.view = 'peer poses timed out';
     return;
   }
   const target = timestamp - PLAYBACK_DELAY;
@@ -103,14 +116,16 @@ function drawPeer(state, timestamp) {
   try {
     if (!state.ghost || before.rigKey !== state.ghostRig) {
       state.ghost?.dispose();
-      state.ghost = ghosts.createGhost({ playerRig: before.rig, solidVehicleFallback: true });
+      state.ghost = ghosts.createGhost({ playerRig: before.rig, solidVehicleFallback: true, playerLabel: 'Racer' });
       state.ghostRig = before.rigKey;
     }
     const next = after?.rigKey === before.rigKey ? after : null;
     const fraction = next ? Math.min(1, (target - before.at) / (next.at - before.at)) : 0;
-    state.ghost.draw(before.frame, next?.frame, fraction, timestamp);
+    state.view = state.ghost.draw(before.frame, next?.frame, fraction, timestamp) ?? 'drawing';
+    state.drawn++;
   } catch (err) {
     resetPeer(state);
+    state.view = 'draw error';
     api.log(err);
     api.ui.message('Could not draw the other racer’s ghost.', 'error');
   }
@@ -123,10 +138,16 @@ function sendPose(state) {
     state.sampler ||= ghosts.createSampler();
     const frame = state.sampler.sample();
     if (!frame) return;
+    state.localPosition = frame.player.position;
     const packet = JSON.stringify({
       type: 'pose', frame, playerRig: frame.playerBones ? state.sampler.playerRig() : null,
     });
-    if (packet.length <= MAX_MESSAGE) state.socket.send(packet);
+    if (packet.length <= MAX_MESSAGE) {
+      state.socket.send(packet);
+      state.sent++;
+    } else {
+      state.skipped++;
+    }
   } catch (err) {
     api.log(err);
     disconnect('Could not sample the local racer.', 'error');
@@ -175,7 +196,10 @@ function connect(type, code) {
   if (room) return { error: 'Use /mp leave before changing rooms.' };
   try {
     const socket = new WebSocket(relayAddress(endpoint));
-    const state = { socket, hosting: type === 'host', players: 0, samples: [] };
+    const state = {
+      socket, hosting: type === 'host', players: 0, samples: [],
+      sent: 0, received: 0, rejected: 0, drawn: 0, skipped: 0,
+    };
     room = state;
     state.timeout = setTimeout(() => {
       if (room === state) disconnect('Could not reach the relay. Check the address.', 'error');
@@ -201,6 +225,17 @@ function multiplayerCommand(args) {
     if (!room) return 'Relay: ' + endpoint;
     return room.code ? 'Room ' + room.code + ' · ' + room.players + '/2 racers · ' + endpoint : 'Connecting to ' + endpoint;
   }
+  if (action === 'debug' && args.length === 1) {
+    const local = ghosts.hasPlayer() ? 'player ready' : ghosts.status();
+    if (!room?.code) return 'No room · ' + local;
+    const remote = room.samples.at(-1)?.frame.player.position;
+    const distance = room.localPosition && remote
+      ? ' · ' + Math.round(Math.hypot(...remote.map((value, i) => value - room.localPosition[i]))) + ' units apart'
+      : '';
+    const errors = room.rejected || room.skipped ? ' · rejected ' + room.rejected + ', skipped ' + room.skipped : '';
+    return 'Sent ' + room.sent + ' · received ' + room.received + ' · drawn ' + room.drawn +
+      ' · ' + local + ' · ' + (room.view || 'waiting for visible pose') + distance + errors;
+  }
   if (action === 'server' && args.length <= 2) {
     if (!value) return 'Relay: ' + endpoint;
     if (room) return { error: 'Use /mp leave before changing relays.' };
@@ -219,7 +254,7 @@ function multiplayerCommand(args) {
     disconnect();
     return 'Left the ghost room.';
   }
-  return { error: 'Usage: /mp [status | server <url|default> | host | join <code> | leave]' };
+  return { error: 'Usage: /mp [status | debug | server <url|default> | host | join <code> | leave]' };
 }
 api.commands.register('mp', multiplayerCommand, 'host or join a private two-player ghost room');
 api.commands.register('race', multiplayerCommand, 'alias for /mp');

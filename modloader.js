@@ -195,6 +195,7 @@
     },
     storage: storageFor(id),
     session, game, save, presence,
+    ...(id === 'debug' && { versions: { wrapper: S.wrapperVersion, game: S.gameVersion } }),
     ...(id === 'speedrun' && { exportRun: (run) => host.invoke('speedrun:export', run) }),
     ui: { message: show },
     log: (...a) => console.log('[mod:' + id + ']', ...a),

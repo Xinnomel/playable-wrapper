@@ -1,0 +1,212 @@
+// ==SunnyMod==
+// @id           multiplayer
+// @name         Multiplayer ghosts
+// @version      1.0.0
+// @apiVersion   1
+// @description  Share a collision-free ghost with one racer in a private relay room.
+// @dependencies ghosts-api
+// @flag         --multiplayer: --commands
+// ==/SunnyMod==
+
+let ghosts;
+api.events.emit('ghosts-api:request', (service) => { ghosts = service; });
+if (ghosts?.version !== 1) throw new Error('Multiplayer requires Ghosts API version 1.');
+
+const VERSION = 1;
+const LOCAL_RELAY = 'ws://127.0.0.1:8765/ghosts';
+const MAX_MESSAGE = 15_000;
+const SAMPLE_MS = 100;
+const PLAYBACK_DELAY = 200;
+const STALE_MS = 1500;
+const CODE = /^[A-F0-9]{16}$/;
+let endpoint = api.storage.get('relay', LOCAL_RELAY);
+let room;
+
+function relayAddress(input) {
+  const url = new URL(input);
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && loopback)) {
+    throw new Error('Use a wss:// relay address, or ws:// on this computer.');
+  }
+  if (url.username || url.password || url.search || url.hash || !['/', '/ghosts'].includes(url.pathname)) {
+    throw new Error('Enter the relay address without credentials or URL parameters.');
+  }
+  url.pathname = '/ghosts';
+  return url.href;
+}
+
+function resetPeer(state) {
+  state.ghost?.dispose();
+  state.ghost = null;
+  state.ghostRig = null;
+  state.peerRig = null;
+  state.samples.length = 0;
+}
+
+function disconnect(message, kind = 'ok') {
+  const state = room;
+  if (!state) return;
+  room = null;
+  clearTimeout(state.timeout);
+  clearInterval(state.interval);
+  cancelAnimationFrame(state.animation);
+  resetPeer(state);
+  state.sampler?.dispose();
+  if (state.socket.readyState < WebSocket.CLOSING) state.socket.close();
+  if (message) api.ui.message(message, kind);
+}
+
+function vector(value, length, limit) {
+  return Array.isArray(value) && value.length === length &&
+    value.every((n) => Number.isFinite(n) && Math.abs(n) <= limit);
+}
+
+function validPose(value) {
+  return value && vector(value.position, 3, 100_000) && vector(value.rotation, 4, 1.1) &&
+    Math.abs(Math.hypot(...value.rotation) - 1) <= 0.05;
+}
+
+function acceptPose(state, { frame, playerRig }) {
+  if (state.players !== 2 || !validPose(frame?.player) || typeof frame.inVehicle !== 'boolean') return;
+  if (frame.vehicle !== null && (!validPose(frame.vehicle) ||
+      (frame.vehicle.model != null && (typeof frame.vehicle.model !== 'string' || frame.vehicle.model.length > 128)))) return;
+
+  if (frame.playerBones != null) {
+    const bones = frame.playerBones;
+    if (!Number.isInteger(playerRig?.count) || playerRig.count < 1 || playerRig.count > ghosts.maxBones ||
+        typeof playerRig.signature !== 'string' || !/^[a-f0-9]{1,8}$/.test(playerRig.signature) ||
+        typeof bones !== 'string' || bones.length !== playerRig.count * 64 || !/^[a-z0-9+/]+$/i.test(bones)) return;
+    state.peerRig = playerRig;
+  }
+
+  const now = performance.now();
+  const previous = state.samples.at(-1);
+  const at = previous ? Math.max(now, previous.at + 1) : now;
+  const rig = state.peerRig;
+  state.samples.push({ at, frame, rig, rigKey: rig ? rig.count + ':' + rig.signature : '' });
+  if (state.samples.length > 32) state.samples.shift();
+}
+
+function drawPeer(state, timestamp) {
+  if (room !== state) return;
+  state.animation = requestAnimationFrame((next) => drawPeer(state, next));
+  const { samples } = state;
+  if (!samples.length || !ghosts.hasPlayer()) return;
+  if (timestamp - samples.at(-1).at > STALE_MS) {
+    resetPeer(state);
+    return;
+  }
+  const target = timestamp - PLAYBACK_DELAY;
+  if (target < samples[0].at) return;
+  while (samples.length > 1 && samples[1].at <= target) samples.shift();
+  const [before, after] = samples;
+  try {
+    if (!state.ghost || before.rigKey !== state.ghostRig) {
+      state.ghost?.dispose();
+      state.ghost = ghosts.createGhost({ playerRig: before.rig });
+      state.ghostRig = before.rigKey;
+    }
+    const next = after?.rigKey === before.rigKey ? after : null;
+    const fraction = next ? Math.min(1, (target - before.at) / (next.at - before.at)) : 0;
+    state.ghost.draw(before.frame, next?.frame, fraction, timestamp);
+  } catch (err) {
+    resetPeer(state);
+    api.log(err);
+    api.ui.message('Could not draw the other racer’s ghost.', 'error');
+  }
+}
+
+function sendPose(state) {
+  if (state.players !== 2 || !ghosts.hasPlayer() || state.socket.readyState !== WebSocket.OPEN ||
+      state.socket.bufferedAmount > MAX_MESSAGE * 4) return;
+  try {
+    state.sampler ||= ghosts.createSampler();
+    const frame = state.sampler.sample();
+    if (!frame) return;
+    const packet = JSON.stringify({
+      type: 'pose', frame, playerRig: frame.playerBones ? state.sampler.playerRig() : null,
+    });
+    if (packet.length <= MAX_MESSAGE) state.socket.send(packet);
+  } catch (err) {
+    api.log(err);
+    disconnect('Could not sample the local racer.', 'error');
+  }
+}
+
+function routeMessage(state, data) {
+  if (typeof data !== 'string' || data.length > MAX_MESSAGE) return;
+  let packet;
+  try { packet = JSON.parse(data); } catch { return; }
+  if (!packet || typeof packet !== 'object') return;
+
+  if (packet.type === 'error') {
+    disconnect(typeof packet.message === 'string' ? packet.message.slice(0, 160) : 'Room request failed.', 'error');
+  } else if (packet.type === 'room' && !state.code && typeof packet.code === 'string' &&
+      CODE.test(packet.code) && packet.build === ghosts.build) {
+    clearTimeout(state.timeout);
+    state.code = packet.code;
+    state.interval = setInterval(() => sendPose(state), SAMPLE_MS);
+    state.animation = requestAnimationFrame((time) => drawPeer(state, time));
+    api.ui.message('Private room ' + state.code + ' · Share this code with your friend.', 'ok');
+  } else if (state.code && packet.type === 'presence' && [1, 2].includes(packet.players)) {
+    if (state.players === packet.players) return;
+    state.players = packet.players;
+    if (state.players === 1) resetPeer(state);
+    api.ui.message('Room ' + state.code + (state.players === 2 ? ' · Both racers connected.' : ' · Waiting for a racer.'), 'ok');
+  } else if (state.code && packet.type === 'pose') {
+    acceptPose(state, packet);
+  }
+}
+
+function connect(type, code) {
+  if (room) return { error: 'Use /race leave before changing rooms.' };
+  try {
+    const socket = new WebSocket(relayAddress(endpoint));
+    const state = { socket, players: 0, samples: [] };
+    room = state;
+    state.timeout = setTimeout(() => {
+      if (room === state) disconnect('Could not reach the relay. Check the address.', 'error');
+    }, 10_000);
+    socket.addEventListener('open', () => {
+      if (room === state) socket.send(JSON.stringify({ type, version: VERSION, build: ghosts.build, code }));
+    });
+    socket.addEventListener('message', (event) => {
+      if (room === state) routeMessage(state, event.data);
+    });
+    socket.addEventListener('close', () => {
+      if (room === state) disconnect(state.code ? 'Disconnected from the ghost room.' : 'Could not connect to the ghost relay.', 'error');
+    });
+    return 'Connecting to the ghost relay…';
+  } catch (err) {
+    return { error: err.message };
+  }
+}
+
+api.commands.register('race', (args) => {
+  const [action, value] = args;
+  if ((!action || action === 'status') && args.length <= 1) {
+    if (!room) return 'Relay: ' + endpoint;
+    return room.code ? 'Room ' + room.code + ' · ' + room.players + '/2 racers · ' + endpoint : 'Connecting to ' + endpoint;
+  }
+  if (action === 'server' && args.length <= 2) {
+    if (!value) return 'Relay: ' + endpoint;
+    if (room) return { error: 'Use /race leave before changing relays.' };
+    try {
+      endpoint = relayAddress(value);
+      api.storage.set('relay', endpoint);
+      return 'Relay: ' + endpoint;
+    } catch (err) { return { error: err.message }; }
+  }
+  if (action === 'host' && args.length === 1) return connect('host');
+  if (action === 'join' && args.length === 2) {
+    const code = value.toUpperCase();
+    return CODE.test(code) ? connect('join', code) : { error: 'Enter the 16-character room code.' };
+  }
+  if (action === 'leave' && args.length === 1) {
+    disconnect();
+    return 'Left the ghost room.';
+  }
+  return { error: 'Usage: /race [status | server <url> | host | join <code> | leave]' };
+}, 'host or join a private two-player ghost room');
+
+window.addEventListener('pagehide', () => disconnect());

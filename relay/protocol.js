@@ -1,0 +1,42 @@
+const VERSION = 1;
+const MAX_MESSAGE_BYTES = 15_000;
+const CODE_PATTERN = /^[A-F0-9]{16}$/;
+const BUILD_PATTERN = /^[a-f0-9]{64}$/;
+const MAX_BONES = 160;
+
+function vector(value, length, limit) {
+  return Array.isArray(value) && value.length === length &&
+    value.every((n) => Number.isFinite(n) && Math.abs(n) <= limit);
+}
+
+function pose(value) {
+  if (!value || !vector(value.position, 3, 100_000) || !vector(value.rotation, 4, 1.1) ||
+      Math.abs(Math.hypot(...value.rotation) - 1) > 0.05) return null;
+  return { position: value.position, rotation: value.rotation };
+}
+
+function sanitizeFrame(frame, rig) {
+  const player = pose(frame?.player);
+  if (!player || typeof frame.inVehicle !== 'boolean') return null;
+  let vehicle = null;
+  if (frame.vehicle !== null) {
+    vehicle = pose(frame.vehicle);
+    if (!vehicle) return null;
+    const model = frame.vehicle.model;
+    if (model != null && (typeof model !== 'string' || model.length > 128)) return null;
+    vehicle.model = model ?? null;
+  }
+  const cleanFrame = { player, vehicle, inVehicle: frame.inVehicle };
+  let playerRig = null;
+  if (frame.playerBones != null) {
+    const packed = frame.playerBones;
+    if (!Number.isInteger(rig?.count) || rig.count < 1 || rig.count > MAX_BONES ||
+        typeof rig.signature !== 'string' || !/^[a-f0-9]{1,8}$/.test(rig.signature) ||
+        typeof packed !== 'string' || packed.length !== rig.count * 64 || !/^[a-z0-9+/]+$/i.test(packed)) return null;
+    cleanFrame.playerBones = packed;
+    playerRig = { count: rig.count, signature: rig.signature };
+  }
+  return { frame: cleanFrame, playerRig };
+}
+
+module.exports = { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame };

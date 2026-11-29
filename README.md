@@ -69,6 +69,32 @@ Launch with `--play-best` to race the fastest completed run you've recorded.
 The ghost starts with the timer. You can use both flags together, and either
 flag enables speedrun mode. Ghosts API currently supports one Sunny Bay build.
 
+### Private multiplayer ghosts
+
+Install `ghosts-api.js` and `multiplayer.js` from `optional-mods/` into your
+personal mods folder and restart with `--multiplayer` or `--commands`.
+Both players need the same supported game build.
+
+1. Both players enter `/race server <wss://relay-address>`.
+2. One player enters `/race host` and shares the private code shown on screen.
+3. The other enters `/race join <code>`. Once both are connected, their ghosts
+   appear as they move through the city. Use `/race status` to see the code
+   again, or `/race leave` to disconnect.
+
+Each player connects to the same relay. The relay forwards live pose samples
+and keeps the room only while someone is connected. Your wrapper renders the
+other racer locally. A car whose model isn't in your local library appears
+as a wireframe. Saves, replay files, and game assets stay on each computer.
+This first version shares live ghosts. Each player starts their own timer.
+
+To run the relay locally from the repo, use `npm --prefix relay ci` and
+`npm --prefix relay start`. Two clients on the same computer can use the
+default `ws://127.0.0.1:8765/ghosts`. For remote play, host the relay somewhere
+both players can reach over WSS. The relay supports `RELAY_HOST`, `RELAY_PORT`,
+`RELAY_TLS_CERT`, and `RELAY_TLS_KEY`. Set the cert and key together for direct
+TLS, or terminate TLS at a reverse proxy that forwards WebSocket upgrades
+to `/ghosts`.
+
 ## Volume
 
 Press `[` or `]` to lower or raise the volume by five percentage points.

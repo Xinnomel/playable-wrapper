@@ -50,6 +50,12 @@ Human's note; the debug menu isn't exceedingly useful like it is in Minecraft fo
 
 ### Speedrun replays
 
+Copy `replay-probe.js` from `optional-mods/` into your personal mods folder.
+The Windows installer includes it in `resources/optional-mods/`.
+Existing installs also need the updated `speedrun.js` from `mods/` in the
+repository or `resources/starter-mods/` in the installed app. Restart the
+wrapper after copying the files.
+
 Launch with `--record` to record automatically from the first speedrun input
 through the final mission. Press **F2** after the run to export it into your
 local `replays/` folder. Open that folder with `/replay folder` and rebind

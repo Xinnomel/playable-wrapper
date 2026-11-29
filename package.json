@@ -1,6 +1,6 @@
 {
   "name": "playable-wrapper",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "main": "main.js",
   "scripts": {
     "start": "electron .",

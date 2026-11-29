@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           multiplayer
 // @name         Multiplayer ghosts
-// @version      1.0.1
+// @version      1.0.2
 // @apiVersion   1
 // @description  Share a collision-free ghost with one racer in a private relay room.
 // @dependencies ghosts-api
@@ -13,13 +13,13 @@ api.events.emit('ghosts-api:request', (service) => { ghosts = service; });
 if (ghosts?.version !== 1) throw new Error('Multiplayer requires Ghosts API version 1.');
 
 const VERSION = 1;
-const LOCAL_RELAY = 'ws://127.0.0.1:8765/ghosts';
+const DEFAULT_RELAY = 'wss://sunny-bay-ghost-relay.onrender.com/ghosts';
 const MAX_MESSAGE = 15_000;
 const SAMPLE_MS = 100;
 const PLAYBACK_DELAY = 200;
 const STALE_MS = 1500;
 const CODE = /^[A-F0-9]{16}$/;
-let endpoint = api.storage.get('relay', LOCAL_RELAY);
+let endpoint = api.storage.get('relay', DEFAULT_RELAY);
 let room;
 
 function relayAddress(input) {
@@ -205,7 +205,7 @@ api.commands.register('race', (args) => {
     if (!value) return 'Relay: ' + endpoint;
     if (room) return { error: 'Use /race leave before changing relays.' };
     try {
-      endpoint = relayAddress(value);
+      endpoint = value === 'default' ? DEFAULT_RELAY : relayAddress(value);
       api.storage.set('relay', endpoint);
       return 'Relay: ' + endpoint;
     } catch (err) { return { error: err.message }; }
@@ -219,7 +219,7 @@ api.commands.register('race', (args) => {
     disconnect();
     return 'Left the ghost room.';
   }
-  return { error: 'Usage: /race [status | server <url> | host | join <code> | leave]' };
+  return { error: 'Usage: /race [status | server <url|default> | host | join <code> | leave]' };
 }, 'host or join a private two-player ghost room');
 
 window.addEventListener('pagehide', () => disconnect());

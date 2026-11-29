@@ -75,13 +75,15 @@ Install `ghosts-api.js` and `multiplayer.js` from `optional-mods/` into your
 personal mods folder and restart with `--multiplayer` or `--commands`.
 Both players need the same supported game build.
 
-1. Both players enter `/race server <wss://relay-address>`.
-2. One player enters `/race host`. The room code is copied to their clipboard
-   so they can share it.
-3. The other enters `/race join <code>`. Once both are connected, their ghosts
+1. One player enters `/race host`. The room code is copied to their clipboard
+   in the updated wrapper.
+2. The other enters `/race join <code>`. Once both are connected, their ghosts
    appear as they move through the city. Use `/race status` to see the code
    again, or `/race leave` to disconnect. Paste commands or codes with
-   Cmd+V on macOS or Ctrl+V on Windows.
+   Cmd+V on macOS or Ctrl+V on Windows in the updated wrapper.
+
+The mod defaults to the shared Render relay. If you previously set a custom
+address, use `/race server default` to switch back.
 
 Each player connects to the same relay. The relay forwards live pose samples
 and keeps the room only while someone is connected. Your wrapper renders the
@@ -92,7 +94,7 @@ This first version shares live ghosts. Each player starts their own timer.
 
 To run the relay locally from the repo, use `npm --prefix relay ci` and
 `npm --prefix relay start`. Two clients on the same computer can use the
-default `ws://127.0.0.1:8765/ghosts`. For remote play, host the relay somewhere
+local relay by entering `/race server ws://127.0.0.1:8765/ghosts` in both windows. For remote play, host the relay somewhere
 both players can reach over WSS. The relay supports `RELAY_HOST`, `RELAY_PORT`,
 `RELAY_TLS_CERT`, and `RELAY_TLS_KEY`. Set the cert and key together for direct
 TLS, or terminate TLS at a reverse proxy that forwards WebSocket upgrades

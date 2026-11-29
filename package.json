@@ -55,7 +55,8 @@
         "from": "optional-mods",
         "to": "optional-mods",
         "filter": [
-          "replay-probe.js"
+          "ghosts-api.js",
+          "replay.js"
         ]
       }
     ]

@@ -1,14 +1,11 @@
 // ==SunnyMod==
-// @id           replay-probe
-// @name         Replay transform test
-// @version      0.7.0
+// @id           ghosts-api
+// @name         Ghosts API
+// @version      1.0.0
 // @apiVersion   1
-// @description  Record and preview player and car transforms on one Sunny Bay WebGL build.
-// @flag         --record: --speedrun
-// @flag         --play-best: --speedrun
+// @description  Samples local actors and renders collision-free ghosts for other mods.
 // ==/SunnyMod==
 
-// This exact local build's IL2CPP method and field layout.
 const BUILD_HASH = '51565ebbc0fc821d0b0606f5a640587123fda7a5bd9cc8457add2db04c0c635f';
 const BUILD_LENGTH = 22394900;
 const HOOKS = new Map([[38265, 'replayPlayer'], [38703, 'replayCameraRig']]);
@@ -22,10 +19,7 @@ const GETTERS = {
   replayBones: 7278, replayBindPoses: 9302, replayBoneWeights: 44317,
   replayLinecast: 29394,
 };
-const SAMPLE_MS = 100;
-const MAX_SAMPLES = 6000;
 const MAX_BONES = 160;
-const BONE_PAYLOAD_LIMIT = 12_000_000;
 
 function readUint(bytes, cursor) {
   let value = 0;
@@ -175,9 +169,6 @@ if (nativeStreaming) {
   };
 }
 
-let recording;
-let lastCar = 0;
-
 function sampleTransform(pointer, scratch) {
   const memory = new Uint32Array(replay.Vi.buffer);
   if (!pointer || pointer % 4 || pointer + 12 > memory.byteLength || !memory[(pointer + 8) / 4]) return null;
@@ -190,177 +181,55 @@ function sampleTransform(pointer, scratch) {
   return [...position, ...rotation].every(Number.isFinite) ? { position, rotation } : null;
 }
 
-function sample() {
-  if (!replay || !recording.scratch) return;
-  const tMs = Math.round(recording.clock ? recording.clock.elapsed() : performance.now() - recording.started);
-  if (recording.samples.length && tMs <= recording.samples.at(-1).tMs) return;
-  const pointer = replay.replayPlayer.value >>> 0;
-  const player = sampleTransform(pointer, recording.scratch);
-  if (!player) return;
-  const heap = new Uint32Array(replay.Vi.buffer);
-  const field = (offset) => heap[(pointer + offset) / 4] || 0;
-  const occupied = field(FIELDS.current);
-  const nearbyVehicle = field(FIELDS.nearby);
-  const parked = field(FIELDS.parked);
-  const nearby = nearbyVehicle || parked || field(FIELDS.traffic);
-  if (occupied) {
-    lastCar = occupied;
-    rememberCar(occupied);
-  }
-  const trackedCar = occupied || lastCar || nearby;
-  const vehicle = sampleTransform(trackedCar, recording.scratch);
-  if (lastCar && !occupied && !vehicle) lastCar = 0;
-  const sample = {
-    tMs,
-    player,
-    vehicle: vehicle ? {
-      ...vehicle,
-      source: occupied ? 'occupied' : lastCar ? 'last-driven' : 'nearby',
-      model: carIdentity(trackedCar, !occupied && !lastCar && !nearbyVehicle && parked === trackedCar)?.id ?? null,
-    } : null,
-    inVehicle: Boolean(occupied),
+
+function createSampler() {
+  const capture = { scratch: 0 };
+  let lastCar = 0;
+  let disposed = false;
+  return {
+    sample() {
+      if (!replay || disposed) return null;
+      const pointer = replay.replayPlayer.value >>> 0;
+      if (!pointer) return null;
+      capture.scratch ||= replay.ij(128);
+      if (!capture.scratch) throw new Error('Could not allocate ghost sampling space.');
+      const player = sampleTransform(pointer, capture.scratch);
+      if (!player) return null;
+      const field = (offset) => heapPointer(pointer, offset);
+      const occupied = field(FIELDS.current);
+      const nearbyVehicle = field(FIELDS.nearby);
+      const parked = field(FIELDS.parked);
+      const nearby = nearbyVehicle || parked || field(FIELDS.traffic);
+      if (occupied) {
+        lastCar = occupied;
+        rememberCar(occupied);
+      }
+      const trackedCar = occupied || lastCar || nearby;
+      const vehicle = sampleTransform(trackedCar, capture.scratch);
+      if (lastCar && !occupied && !vehicle) lastCar = 0;
+      const frame = {
+        player,
+        vehicle: vehicle ? {
+          ...vehicle,
+          source: occupied ? 'occupied' : lastCar ? 'last-driven' : 'nearby',
+          model: carIdentity(trackedCar, !occupied && !lastCar && !nearbyVehicle && parked === trackedCar)?.id ?? null,
+        } : null,
+        inVehicle: Boolean(occupied),
+      };
+      capturePlayerAnimation(capture, pointer, frame);
+      return frame;
+    },
+    playerRig() {
+      const rig = capture.playerRig;
+      return rig ? { count: rig.bones.length, signature: rig.signature } : null;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (capture.scratch) replay.jj(capture.scratch);
+    },
   };
-  capturePlayerAnimation(pointer, sample);
-  recording.samples.push(sample);
 }
-
-function thinRecording(run) {
-  run.samples = run.samples.filter((_, index) => index % 2 === 0);
-  run.intervalMs *= 2;
-  run.animationLimit = false;
-  run.animatedFrames = 0;
-  run.animationBytes = 0;
-  for (const frame of run.samples) {
-    if (!frame.playerBones) continue;
-    run.animatedFrames++;
-    run.animationBytes += frame.playerBones.length;
-  }
-}
-
-function takeSample(force = false) {
-  const run = recording;
-  if (!run || !replay || run.clock?.paused() || run.failed) return;
-  try {
-    run.scratch ||= replay.ij(128);
-    if (!run.scratch) throw new Error('Could not allocate replay sampling space.');
-    if (run.clock && !force && run.samples.length &&
-        run.clock.elapsed() - run.samples.at(-1).tMs < run.intervalMs - 5) return;
-    if (run.clock && run.samples.length >= MAX_SAMPLES) thinRecording(run);
-    sample();
-    if (run.clock && run.animationLimit) thinRecording(run);
-    if (!run.clock && (run.samples.length >= MAX_SAMPLES || run.animationLimit)) {
-      clearInterval(run.interval);
-      api.ui.message('Recording limit reached. Use /ghost stop to export.', 'ok');
-    }
-  } catch (err) {
-    clearInterval(run.interval);
-    run.failed = true;
-    api.log(err);
-    api.ui.message('Replay sampling stopped. The captured part is still available.', 'error');
-  }
-}
-
-function beginRecording(clock = null) {
-  lastCar = 0;
-  recording = {
-    clock, scratch: 0, started: performance.now(), samples: [], intervalMs: SAMPLE_MS,
-    animationBytes: 0, animatedFrames: 0, interval: setInterval(takeSample, SAMPLE_MS),
-  };
-  takeSample(true);
-}
-
-function releaseRecording() {
-  const run = recording;
-  if (!run) return null;
-  clearInterval(run.interval);
-  if (run.scratch) replay.jj(run.scratch);
-  recording = null;
-  return run;
-}
-
-function serializeRecording(run, metadata = {}) {
-  const { samples, playerRig, animatedFrames } = run;
-  return JSON.stringify({
-    format: 'sunnybay-replay-probe-v1', sampleMs: run.intervalMs, build: BUILD_HASH,
-    playerRig: animatedFrames ? { count: playerRig.bones.length, signature: playerRig.signature } : undefined,
-    ...metadata, samples,
-  });
-}
-
-function exportRecording() {
-  const run = releaseRecording();
-  const { samples, animatedFrames } = run;
-  const data = serializeRecording(run);
-  const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'sunnybay-ghost-' + new Date().toISOString().replaceAll(':', '-') + '.json';
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return 'Exported ' + samples.length + ' samples (' + animatedFrames + ' animated).';
-}
-
-let throughWalls = api.storage.get('player-through-walls', true) !== false;
-
-function ghostCommand(args) {
-  if (args[0] === 'walls') {
-    if (args.length > 2 || (args[1] && args[1] !== 'on' && args[1] !== 'off')) {
-      return { error: 'Usage: /ghost walls [on | off]' };
-    }
-    if (args[1]) {
-      throughWalls = args[1] === 'on';
-      api.storage.set('player-through-walls', throughWalls);
-      if (playing) playing.visibilityAt = undefined;
-    }
-    return throughWalls ? 'Player ghost shows through walls.' : 'Player ghost hides behind walls.';
-  }
-  if (args[0] === 'folder') {
-    if (!api.replays) return { error: 'The replays folder requires the updated wrapper.' };
-    return api.replays('folder').then((result) => result.error ? result : 'Opened the replays folder.');
-  }
-  if (args[0] === 'car') {
-    if (!replay) return { error: probeStatus };
-    try {
-      const player = replay.replayPlayer.value >>> 0;
-      const vehicle = player && heapPointer(player, FIELDS.current);
-      legacySelection = rememberCar(vehicle, true);
-      return 'Saved ' + carModels.get(legacySelection).name + ' and selected it for older replays.';
-    } catch (err) {
-      api.log(err);
-      return { error: err.message || 'Could not capture this car model.' };
-    }
-  }
-  if (args[0] === 'models') {
-    return carModels.size ? 'Saved models: ' + [...carModels.values()].map((model) => model.name).join(', ')
-      : 'Drive a car to save its model automatically.';
-  }
-  if (args[0] === 'play') {
-    if (recording) return { error: 'Stop recording before starting playback.' };
-    if (!replay) return { error: probeStatus };
-    if (!replay.replayPlayer.value) return { error: 'Enter gameplay before starting playback.' };
-    showReplayPicker();
-    return;
-  }
-  if (args[0] === 'stop' && playing) {
-    stopPlayback();
-    return 'Replay stopped.';
-  }
-  if (!args.length || args[0] === 'status') {
-    return recording ? 'Replay samples: ' + recording.samples.length : playing ? 'Replay playing.' : probeStatus;
-  }
-  if (args[0] === 'stop') {
-    if (recording?.clock) return { error: 'Automatic recording stops when the run finishes.' };
-    return recording ? exportRecording() : { error: 'No replay is recording.' };
-  }
-  if (args[0] !== 'record') return { error: 'Usage: /ghost [status | record | car | models | play | stop | walls | folder]' };
-  if (recording || playing) return { error: 'Use /ghost stop before starting another replay.' };
-  if (!replay) return { error: probeStatus };
-  if (!replay.replayPlayer.value) return { error: 'Enter gameplay first so the probe can find the player.' };
-  beginRecording();
-  return 'Recording player animation and car movement. Use /ghost stop to export.';
-}
-api.commands.register('ghost', ghostCommand, 'record, play, or configure a replay ghost');
-api.commands.register('replay', ghostCommand, 'alias for /ghost');
 
 // A transparent world-space preview projected through Unity's real camera.
 const CAR_POINTS = [
@@ -382,43 +251,6 @@ const SEATED_POINTS = [
   [0,0.97,0],[0,0.78,0],[-0.20,0.67,0],[-0.22,0.48,0.35],[0,0.31,0],[-0.14,0.29,0.26],
   [-0.14,0.09,0.38],[0.14,0.29,0.26],[0.14,0.09,0.38],[-0.14,0.67,0],[0.14,0.67,0],[0,1.02,0],
 ];
-
-let playing;
-let picker;
-const vector = (value, length) => Array.isArray(value) && value.length === length && value.every(Number.isFinite);
-const pose = (value) => value && vector(value.position, 3) && vector(value.rotation, 4) &&
-  Math.abs(Math.hypot(...value.rotation) - 1) < 0.05;
-
-function parseReplay(text) {
-  const { format, build, samples, playerRig } = JSON.parse(text);
-  if (format !== 'sunnybay-replay-probe-v1' || build !== BUILD_HASH ||
-      !Array.isArray(samples) || !samples.length || samples.length > MAX_SAMPLES) {
-    throw new Error('Choose a replay recorded by this probe on the same game build.');
-  }
-  if (playerRig != null && (!Number.isInteger(playerRig.count) || playerRig.count < 1 ||
-      playerRig.count > MAX_BONES || !/^[0-9a-f]{1,8}$/.test(playerRig.signature))) {
-    throw new Error('Invalid player rig in replay.');
-  }
-  let animationBytes = 0;
-  let prior = -1;
-  for (const frame of samples) {
-    if (!Number.isFinite(frame?.tMs) || frame.tMs < 0 || frame.tMs <= prior ||
-        !pose(frame.player) || typeof frame.inVehicle !== 'boolean' ||
-        (frame.vehicle !== null && (!pose(frame.vehicle) ||
-          (frame.vehicle.model != null && (typeof frame.vehicle.model !== 'string' || frame.vehicle.model.length > 128))))) {
-      throw new Error('The replay contains an invalid frame.');
-    }
-    if (frame.playerBones != null) {
-      const packed = frame.playerBones;
-      if (!playerRig || typeof packed !== 'string' || packed.length !== playerRig.count * 64 ||
-          !/^[a-z0-9+/]+$/i.test(packed)) throw new Error('Invalid player animation frame.');
-      animationBytes += packed.length;
-      if (animationBytes > BONE_PAYLOAD_LIMIT) throw new Error('Replay animation data is too large.');
-    }
-    prior = frame.tMs;
-  }
-  return { samples, playerRig };
-}
 
 function blendPose(a, b, fraction) {
   if (!a || !b || fraction <= 0) return a;
@@ -456,171 +288,104 @@ function drawShape(ctx, points, edges, transform, project, color) {
   ctx.stroke();
 }
 
-function drawPlayback(timestamp) {
-  if (!playing) return;
-  try {
-    const { canvas, context, samples, scratch } = playing;
-    const elapsed = playing.clock ? playing.clock.elapsed() : timestamp - playing.start;
-    if (elapsed > samples.at(-1).tMs + 350) {
-      stopPlayback();
-      api.ui.message('Replay finished.', 'ok');
-      return;
-    }
-    const surface = document.querySelector('#unity-canvas');
-    const rect = surface?.getBoundingClientRect();
-    if (rect?.width && rect.height && surface.width && surface.height) {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const width = Math.max(1, Math.round(rect.width * dpr));
-      const height = Math.max(1, Math.round(rect.height * dpr));
-      if (canvas.width !== width) canvas.width = width;
-      if (canvas.height !== height) canvas.height = height;
-      Object.assign(canvas.style, {
-        left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px',
-      });
-      context.setTransform(width / rect.width, 0, 0, height / rect.height, 0, 0);
-      context.clearRect(0, 0, rect.width, rect.height);
-      context.lineWidth = 2.5;
-      context.lineJoin = 'round';
-      context.shadowColor = '#101820';
-      context.shadowBlur = 4;
+function drawGhost(ghost, a, b, fraction, timestamp) {
+  if (ghost.disposed) return;
+  const { canvas, context, scratch } = ghost;
+  const surface = document.querySelector('#unity-canvas');
+  const rect = surface?.getBoundingClientRect();
+  if (rect?.width && rect.height && surface.width && surface.height) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = Math.max(1, Math.round(rect.width * dpr));
+    const height = Math.max(1, Math.round(rect.height * dpr));
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    Object.assign(canvas.style, {
+      left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px',
+    });
+    context.setTransform(width / rect.width, 0, 0, height / rect.height, 0, 0);
+    context.clearRect(0, 0, rect.width, rect.height);
+    context.lineWidth = 2.5;
+    context.lineJoin = 'round';
+    context.shadowColor = '#101820';
+    context.shadowBlur = 4;
 
-      const rig = replay.replayCameraRig.value >>> 0;
-      const heap = new Uint32Array(replay.Vi.buffer);
-      const rigCamera = rig && heap[(rig + 8) / 4] && heap[(rig + 20) / 4];
-      const camera = (rigCamera && heap[(rigCamera + 8) / 4] && rigCamera) || replay.replayMainCamera(0);
-      if (camera) {
-        while (playing.index + 1 < samples.length && samples[playing.index + 1].tMs <= elapsed) playing.index++;
-        const a = samples[playing.index];
-        const b = samples[playing.index + 1];
-        const fraction = b ? Math.min(1, Math.max(0, (elapsed - a.tMs) / (b.tMs - a.tMs))) : 0;
-        const project = (point) => {
-          new Float32Array(replay.Vi.buffer, scratch, 3).set(point);
-          replay.replayProject(scratch + 16, camera, scratch, 0);
-          const [x, y, depth] = new Float32Array(replay.Vi.buffer, scratch + 16, 3);
-          if (depth <= 0.1 || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(depth)) return null;
-          return [x * rect.width / surface.width, rect.height - y * rect.height / surface.height];
-        };
-        const car = blendPose(a.vehicle, b?.vehicle, fraction);
-        if (a.vehicle) selectPlaybackModel(Object.hasOwn(a.vehicle, 'model') ? a.vehicle.model : playing.legacyModel);
-        if (playing.car) {
-          try {
-            drawCar(playing.car, car, camera, scratch, rect, width, height);
-          } catch (err) {
-            api.log(err);
-            removeCarOverlay(playing.car);
-            playing.car = null;
-            api.ui.message('Car model unavailable. Showing the wireframe.', 'error');
-          }
-        }
-        if (!playing.car) drawShape(context, CAR_POINTS, CAR_EDGES, car, project, '#60edff');
-        const playerFraction = b?.inVehicle === a.inVehicle ? fraction : 0;
-        const player = blendPose(a.player, b?.player, playerFraction);
-        if (playerVisible(player, a.inVehicle, camera, scratch, timestamp)) {
-          if (!drawAnimatedPlayer(a, b, playerFraction, player, camera, scratch, rect, width, height)) {
-            drawShape(context, a.inVehicle ? SEATED_POINTS : WALKING_POINTS, PLAYER_EDGES, player, project, '#ffd580');
-          }
-        } else if (playing.player) {
-          drawCar(playing.player.overlay, null, camera, scratch, rect, width, height);
+    const rig = replay.replayCameraRig.value >>> 0;
+    const heap = new Uint32Array(replay.Vi.buffer);
+    const rigCamera = rig && heap[(rig + 8) / 4] && heap[(rig + 20) / 4];
+    const camera = (rigCamera && heap[(rigCamera + 8) / 4] && rigCamera) || replay.replayMainCamera(0);
+    if (camera) {
+      const project = (point) => {
+        new Float32Array(replay.Vi.buffer, scratch, 3).set(point);
+        replay.replayProject(scratch + 16, camera, scratch, 0);
+        const [x, y, depth] = new Float32Array(replay.Vi.buffer, scratch + 16, 3);
+        if (depth <= 0.1 || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(depth)) return null;
+        return [x * rect.width / surface.width, rect.height - y * rect.height / surface.height];
+      };
+      const car = blendPose(a.vehicle, b?.vehicle, fraction);
+      if (a.vehicle) selectPlaybackModel(ghost, Object.hasOwn(a.vehicle, 'model') ? a.vehicle.model : ghost.legacyModel);
+      if (ghost.car) {
+        try {
+          drawCar(ghost.car, car, camera, scratch, rect, width, height);
+        } catch (err) {
+          api.log(err);
+          removeCarOverlay(ghost.car);
+          ghost.car = null;
+          api.ui.message('Car model unavailable. Showing the wireframe.', 'error');
         }
       }
+      if (!ghost.car) drawShape(context, CAR_POINTS, CAR_EDGES, car, project, '#60edff');
+      const playerFraction = b?.inVehicle === a.inVehicle ? fraction : 0;
+      const player = blendPose(a.player, b?.player, playerFraction);
+      if (playerVisible(ghost, player, a.inVehicle, camera, scratch, timestamp)) {
+        if (!drawAnimatedPlayer(ghost, a, b, playerFraction, player, camera, scratch, rect, width, height)) {
+          drawShape(context, a.inVehicle ? SEATED_POINTS : WALKING_POINTS, PLAYER_EDGES, player, project, '#ffd580');
+        }
+      } else if (ghost.player) {
+        drawCar(ghost.player.overlay, null, camera, scratch, rect, width, height);
+      }
     }
-    playing.frame = requestAnimationFrame(drawPlayback);
-  } catch (err) {
-    stopPlayback();
-    api.log(err);
-    api.ui.message('Replay projection failed. See the console.', 'error');
   }
 }
 
-function startPlayback({ samples, playerRig }, clock = null) {
-  if (playing) stopPlayback();
+function createGhost({ playerRig = null, legacyModel = null } = {}) {
+  if (!replay) throw new Error(probeStatus);
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Could not create the replay overlay.');
   const scratch = replay.ij(128);
-  if (!scratch) throw new Error('Could not allocate replay playback space.');
+  if (!scratch) throw new Error('Could not allocate ghost playback space.');
   canvas.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;';
   document.body.appendChild(canvas);
-  playing = {
-    canvas, context, samples, scratch, clock, index: 0, start: performance.now() + 900,
-    legacyModel: legacySelection || (carModels.size === 1 ? carModels.keys().next().value : null),
-  };
+  const ghost = { canvas, context, scratch, legacyModel };
+
   if (playerRig) {
     try {
       const skin = getPlayerSkin(replay.replayPlayer.value >>> 0, playerRig);
-      playing.player = { ...skin, overlay: createCarOverlay(skin, true), cache: new Map() };
+      ghost.player = { ...skin, overlay: createCarOverlay(skin, true), cache: new Map() };
     } catch (err) {
       api.log(err);
       api.ui.message('Player model unavailable with this rig. Showing the wireframe.', 'error');
     }
   }
-  playing.frame = requestAnimationFrame(drawPlayback);
-}
 
-function stopPlayback() {
-  if (!playing) return;
-  cancelAnimationFrame(playing.frame);
-  playing.canvas.remove();
-  removeCarOverlay(playing.car);
-  removeCarOverlay(playing.player?.overlay);
-  replay.jj(playing.scratch);
-  playing = null;
-}
-
-function showReplayPicker() {
-  if (picker) return;
-  const panel = document.createElement('div');
-  const choose = document.createElement('button');
-  const cancel = document.createElement('button');
-  const fileInput = document.createElement('input');
-  panel.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);' +
-    'z-index:2147483647;background:rgba(0,0,0,.86);color:#fff;border-radius:6px;padding:14px;' +
-    'font:600 18px/1.2 ui-monospace,Menlo,Consolas,monospace;';
-  choose.textContent = 'Choose replay JSON';
-  cancel.textContent = 'Cancel';
-  cancel.style.marginLeft = '8px';
-  fileInput.type = 'file';
-  fileInput.accept = '.json,application/json';
-  fileInput.hidden = true;
-  picker = panel;
-  const close = () => { panel.remove(); picker = null; };
-  choose.addEventListener('click', (event) => { if (!event.detail) fileInput.click(); });
-  cancel.addEventListener('click', close);
-  panel.addEventListener('pointerdown', (event) => {
-    if (event.pointerType !== 'mouse' || event.button !== 0) return;
-    // Suppress the compatibility mousedown so the mouse-lock mod leaves the pointer free.
-    event.preventDefault();
-    if (event.target === choose) fileInput.click();
-    if (event.target === cancel) close();
-  });
-  fileInput.addEventListener('change', async () => {
-    const file = fileInput.files[0];
-    if (!file) return;
-    close();
-    try {
-      if (file.size > 20_000_000) throw new Error('Replay file is too large.');
-      const parsed = parseReplay(await file.text());
-      if (recording) throw new Error('Stop recording before starting playback.');
-      startPlayback(parsed);
-      const hasIdentity = parsed.samples.some((frame) => frame.vehicle && Object.hasOwn(frame.vehicle, 'model'));
-      api.ui.message(hasIdentity || playing.legacyModel ? 'Playing replay. Amber player, cyan car.'
-        : 'Older replay: use /ghost car to select a model, or watch the wireframe.', 'ok');
-    } catch (err) {
-      api.ui.message(err.message, 'error');
-    }
-  });
-  panel.append(choose, cancel, fileInput);
-  document.body.appendChild(panel);
-  if (document.pointerLockElement) document.exitPointerLock();
-  choose.focus();
+  return {
+    draw: (before, after, fraction, timestamp) => drawGhost(ghost, before, after, fraction, timestamp),
+    dispose() {
+      if (ghost.disposed) return;
+      ghost.disposed = true;
+      ghost.canvas.remove();
+      removeCarOverlay(ghost.car);
+      removeCarOverlay(ghost.player?.overlay);
+      replay.jj(ghost.scratch);
+    },
+  };
 }
 
 const carModels = new Map();
-let legacySelection;
 const failedCaptures = new Map();
-const storedModels = api.storage.get('car-models', []);
-if (Array.isArray(storedModels)) {
-  for (const model of storedModels.slice(0, 24)) {
+function loadModels(models) {
+  if (!Array.isArray(models)) return;
+  for (const model of models.slice(0, 24)) {
     if (!model || typeof model.id !== 'string' || typeof model.name !== 'string' ||
         !Array.isArray(model.vertices) || model.vertices.length > 300_000 ||
         !Array.isArray(model.triangles) || model.triangles.length > 600_000) continue;
@@ -632,15 +397,23 @@ if (Array.isArray(storedModels)) {
   }
 }
 
-function selectPlaybackModel(id) {
+function saveModels() {
+  api.storage.set('car-models', [...carModels.values()].map(({ id, name, vertices, triangles }) => ({
+    id, name, vertices: Array.from(vertices), triangles: Array.from(triangles),
+  })));
+}
+
+loadModels(api.storage.get('car-models', []));
+
+function selectPlaybackModel(ghost, id) {
   const model = carModels.get(id);
-  if (!model && !playing.car) return;
-  if (playing.model === id) return;
-  removeCarOverlay(playing.car);
-  playing.car = null;
-  playing.model = id;
+  if (!model && !ghost.car) return;
+  if (ghost.model === id) return;
+  removeCarOverlay(ghost.car);
+  ghost.car = null;
+  ghost.model = id;
   if (model) {
-    try { playing.car = createCarOverlay(model); }
+    try { ghost.car = createCarOverlay(model); }
     catch (err) { api.log(err); }
   }
 }
@@ -668,9 +441,7 @@ function rememberCar(vehicle, manual = false) {
   try {
     const model = { ...identity, ...captureCar(vehicle) };
     carModels.set(id, model);
-    api.storage.set('car-models', [...carModels.values()].map(({ id, name, vertices, triangles }) => ({
-      id, name, vertices: Array.from(vertices), triangles: Array.from(triangles),
-    })));
+    saveModels();
     failedCaptures.delete(id);
     return id;
   } catch (err) {
@@ -868,16 +639,16 @@ function multiplyAffine(out, offset, left, right, rightOffset = 0, rightStride =
   }
 }
 
-function capturePlayerAnimation(player, sample) {
-  if (recording.animationFailed) return;
+function capturePlayerAnimation(capture, player, sample) {
+  if (capture.animationFailed) return;
   try {
-    const rig = recording.playerRig ??= getPlayerRig(player);
+    const rig = capture.playerRig ??= getPlayerRig(player);
     if (heapPointer(heapPointer(player, 16), 36) !== rig.renderer) {
-      throw new Error('Player model changed during the recording.');
+      throw new Error('Player model changed during the capture.');
     }
     const root = replay.replayTransform(player, 0);
     if (!validUnityObject(root)) throw new Error('Player root transform is unavailable.');
-    const { scratch } = recording;
+    const { scratch } = capture;
     replay.replayWorldToLocal(scratch, root, 0);
     const rootInverse = new Float32Array(replay.Vi.buffer, scratch, 16).slice();
     const transforms = new Float32Array(rig.bones.length * 12);
@@ -888,16 +659,9 @@ function capturePlayerAnimation(player, sample) {
       multiplyAffine(transforms, i * 12, rootInverse, new Float32Array(replay.Vi.buffer, scratch + 64, 16));
     }
     if (!transforms.every(Number.isFinite)) throw new Error('Invalid player bone transform.');
-    const packed = btoa(String.fromCharCode(...new Uint8Array(transforms.buffer)));
-    if (recording.animationBytes + packed.length > BONE_PAYLOAD_LIMIT) {
-      recording.animationLimit = true;
-      return;
-    }
-    recording.animationBytes += packed.length;
-    recording.animatedFrames++;
-    sample.playerBones = packed;
+    sample.playerBones = btoa(String.fromCharCode(...new Uint8Array(transforms.buffer)));
   } catch (err) {
-    recording.animationFailed = true;
+    capture.animationFailed = true;
     api.log(err);
     api.ui.message('Player animation capture unavailable. Recording the replay paths.', 'error');
   }
@@ -963,8 +727,8 @@ function skinFrame(skin, packedBones) {
   return out;
 }
 
-function drawAnimatedPlayer(a, b, fraction, pose, camera, scratch, rect, width, height) {
-  const skin = playing.player;
+function drawAnimatedPlayer(ghost, a, b, fraction, pose, camera, scratch, rect, width, height) {
+  const skin = ghost.player;
   if (!skin) return false;
   try {
     if (!a.playerBones) {
@@ -992,7 +756,7 @@ function drawAnimatedPlayer(a, b, fraction, pose, camera, scratch, rect, width, 
   } catch (err) {
     api.log(err);
     removeCarOverlay(skin.overlay);
-    playing.player = null;
+    ghost.player = null;
     return false;
   }
 }
@@ -1002,120 +766,73 @@ function drawAnimatedPlayer(a, b, fraction, pose, camera, scratch, rect, width, 
 const SIGHT_MASK = 9984;
 const IGNORE_TRIGGERS = 1;
 
-function playerVisible(pose, seated, camera, scratch, timestamp) {
-  if (throughWalls || playing.visibilityFailed) return true;
-  if (playing.visibilityAt !== undefined && timestamp - playing.visibilityAt < 50 &&
-      playing.visibilitySeat === seated) return playing.playerVisible;
+function playerVisible(ghost, pose, seated, camera, scratch, timestamp) {
+  if (throughWalls || ghost.visibilityFailed) return true;
+  if (ghost.visibilityRevision === visibilityRevision && ghost.visibilityAt !== undefined && timestamp - ghost.visibilityAt < 50 &&
+      ghost.visibilitySeat === seated) return ghost.playerVisible;
 
   try {
     const transform = replay.replayTransform(camera, 0);
     if (!validUnityObject(transform)) return true;
     replay.replayPosition(scratch, transform, 0);
     const heights = seated ? [0.35, 0.65, 0.95] : [0.35, 0.85, 1.35];
-    playing.playerVisible = heights.some((height) => {
+    ghost.playerVisible = heights.some((height) => {
       const target = worldPoint(pose, [0, height, 0]);
       new Float32Array(replay.Vi.buffer, scratch + 16, 3).set(target);
       return !replay.replayLinecast(scratch, scratch + 16, SIGHT_MASK, IGNORE_TRIGGERS, 0);
     });
-    playing.visibilityAt = timestamp;
-    playing.visibilitySeat = seated;
-    return playing.playerVisible;
+    ghost.visibilityRevision = visibilityRevision;
+    ghost.visibilityAt = timestamp;
+    ghost.visibilitySeat = seated;
+    return ghost.playerVisible;
   } catch (err) {
-    playing.visibilityFailed = true;
+    ghost.visibilityFailed = true;
     api.log(err);
     api.ui.message('Wall visibility test failed. Showing the player ghost.', 'error');
     return true;
   }
 }
 
-if (api.replays && api.flags.has('speedrun')) {
-  const automaticRecord = api.flags.has('record');
-  const automaticPlay = api.flags.has('play-best');
-  let generation = 0;
-  let pendingSave = Promise.resolve();
-  let exporting = false;
+let throughWalls = api.storage.get('player-through-walls', true) !== false;
+let visibilityRevision = 0;
 
-  async function readBestReplay() {
-    try {
-      const { data, error } = await api.replays('best');
-      if (error) throw new Error(error);
-      return data ? parseReplay(data) : null;
-    } catch (err) {
-      api.log(err);
-      return null;
-    }
-  }
-
-  let best = automaticPlay ? readBestReplay() : Promise.resolve(null);
-  api.events.on('speedrun:start', (clock) => {
-    const current = ++generation;
-    if (automaticRecord) {
-      releaseRecording();
-      beginRecording(clock);
-    }
-    if (automaticPlay) {
-      void best.then((data) => {
-        if (current !== generation) return;
-        if (!data) {
-          api.ui.message('No best replay yet. Finish a run with --record.', 'ok');
-          return;
-        }
-        const playWhenReady = () => {
-          if (current !== generation) return;
-          if (!replay || !replay.replayPlayer.value) {
-            if (probeStatus.startsWith('Waiting') || replay) requestAnimationFrame(playWhenReady);
-            else api.ui.message(probeStatus, 'error');
-            return;
-          }
-          try { startPlayback(data, clock); }
-          catch (err) { api.log(err); api.ui.message('Could not play the best replay.', 'error'); }
-        };
-        playWhenReady();
-      });
-    }
-  });
-
-  api.events.on('speedrun:finish', ({ totalMs }) => {
-    generation++;
-    if (playing?.clock) stopPlayback();
-    if (!recording?.clock) return;
-    takeSample(true);
-    const run = releaseRecording();
-    if (run.failed || !run.samples.length) {
-      api.ui.message('This run did not produce a complete replay.', 'error');
-      return;
-    }
-    const data = serializeRecording(run, { totalMs, finished: new Date().toISOString() });
-    pendingSave = api.replays('finish', data).then((result) => {
-      if (result.error) throw new Error(result.error);
-      api.ui.message(result.isBest ? 'Best ghost saved. F2 exports this replay.'
-        : 'Replay ready. Press F2 to export.', 'ok');
-    }).catch((err) => { api.log(err); api.ui.message('Could not save this speedrun replay.', 'error'); });
-    if (automaticPlay) best = pendingSave.then(readBestReplay);
-  });
-
-  api.events.on('speedrun:reset', () => {
-    generation++;
-    if (recording?.clock) releaseRecording();
-    if (playing?.clock) stopPlayback();
-  });
-
-  api.keys.register('export-replay', 'F2', {
-    swallow: true,
-    async onDown(e) {
-      if (e.repeat || exporting) return;
-      exporting = true;
-      try {
-        await pendingSave;
-        const result = await api.replays('export');
-        if (result.error) api.ui.message(result.error, 'error');
-        else api.ui.message('Replay saved in replays/' + result.filename, 'ok');
-      } catch (err) {
-        api.log(err);
-        api.ui.message('Could not export the replay.', 'error');
-      } finally {
-        exporting = false;
-      }
-    },
-  });
+function setThroughWalls(value) {
+  throughWalls = value;
+  visibilityRevision++;
+  api.storage.set('player-through-walls', value);
 }
+
+function importLegacy({ models, walls }) {
+  if (api.storage.get('legacy-replay-imported', false)) return;
+  if (!carModels.size && Array.isArray(models) && models.length) {
+    loadModels(models);
+    saveModels();
+  }
+  if (typeof walls === 'boolean') setThroughWalls(walls);
+  api.storage.set('legacy-replay-imported', true);
+}
+
+const ghosts = Object.freeze({
+  version: 1,
+  build: BUILD_HASH,
+  maxBones: MAX_BONES,
+  status: () => probeStatus,
+  isAttached: () => Boolean(replay),
+  hasPlayer: () => Boolean(replay?.replayPlayer.value),
+  createSampler,
+  createGhost,
+  models: () => [...carModels.values()].map(({ id, name }) => ({ id, name })),
+  captureCurrentCar() {
+    if (!replay) throw new Error(probeStatus);
+    const player = replay.replayPlayer.value >>> 0;
+    const id = rememberCar(player && heapPointer(player, FIELDS.current), true);
+    return { id, name: carModels.get(id).name };
+  },
+  throughWalls: () => throughWalls,
+  setThroughWalls,
+  importLegacy,
+});
+
+api.events.on('ghosts-api:request', (accept) => {
+  if (typeof accept === 'function') accept(ghosts);
+});

@@ -50,11 +50,15 @@ Human's note; the debug menu isn't exceedingly useful like it is in Minecraft fo
 
 ### Speedrun replays
 
-Copy `replay-probe.js` from `optional-mods/` into your personal mods folder.
-The Windows installer includes it in `resources/optional-mods/`.
-Existing installs also need the updated `speedrun.js` from `mods/` in the
-repository or `resources/starter-mods/` in the installed app. Restart the
-wrapper after copying the files.
+Copy both `ghosts-api.js` and `replay.js` from `optional-mods/` into your
+personal mods folder. The Windows installer includes both under
+`resources/optional-mods/`. If you still have `replay-probe.js`, remove it
+when upgrading. Existing installs also need the updated `speedrun.js` from
+`mods/` in the repo or `resources/starter-mods/` in the installed app.
+Restart the wrapper after copying the files.
+
+Replay uses Ghosts API for actor sampling, models, animation, and rendering.
+Existing JSON files, best ghosts, car models, and wall settings carry over.
 
 Launch with `--record` to record automatically from the first speedrun input
 through the final mission. Press **F2** after the run to export it into your
@@ -63,7 +67,7 @@ the key with `/keybind export-replay <key>`.
 
 Launch with `--play-best` to race the fastest completed run you've recorded.
 The ghost starts with the timer. You can use both flags together, and either
-flag enables speedrun mode. The probe currently supports one Sunny Bay build.
+flag enables speedrun mode. Ghosts API currently supports one Sunny Bay build.
 
 ## Volume
 

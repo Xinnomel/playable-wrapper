@@ -50,7 +50,8 @@
         "from": "mods",
         "to": "starter-mods",
         "filter": [
-          "*.js"
+          "*.js",
+          "!cinematic.js"
         ]
       },
       {
@@ -60,7 +61,8 @@
           "ghosts-api.js",
           "replay.js",
           "multiplayer.js",
-          "shader-loader.js"
+          "shader-loader.js",
+          "cinematic.js"
         ]
       }
     ]

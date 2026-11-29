@@ -1,14 +1,2 @@
-:root { color-scheme: dark; font: 16px/1.45 system-ui, sans-serif; }
-body { margin: 0; color: #f3f5f8; background: #192129; }
-main { max-width: 34rem; margin: 0 auto; padding: 1.75rem 1.5rem; }
-h1 { margin: 0 0 1.5rem; font-size: 1.6rem; }
-label { display: block; margin-bottom: 0.4rem; }
-.download { display: flex; gap: 0.5rem; margin-bottom: 1.25rem; }
-input, button { font: inherit; border: 1px solid #738190; border-radius: 0.4rem; padding: 0.55rem 0.75rem; }
-input { flex: 1; min-width: 0; background: #10161c; }
-button { color: inherit; background: #2c3b49; cursor: pointer; }
-button[type="submit"] { color: #14212b; background: #a7ddfa; border-color: #a7ddfa; }
-button:disabled, input:disabled { opacity: 0.65; cursor: wait; }
-:focus-visible { outline: 2px solid #a7ddfa; outline-offset: 2px; }
 #status { overflow-wrap: anywhere; }
-#status.error { color: #ffb4ac; }
+#status.error { color: #a00000; }

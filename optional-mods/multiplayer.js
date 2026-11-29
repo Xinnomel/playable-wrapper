@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           multiplayer
 // @name         Multiplayer ghosts
-// @version      1.1.3
+// @version      1.1.4
 // @apiVersion   1
 // @description  Share a collision-free ghost with one racer in a private relay room.
 // @dependencies ghosts-api
@@ -166,8 +166,8 @@ function drawPeer(state, timestamp) {
 }
 
 function sendPose(state) {
-  if (state.mode === 'speedrun' && state.phase !== 'running') {
-    if (state.players === 2 && state.phase === 'loading') {
+  if (state.mode === 'speedrun' && state.phase === 'loading') {
+    if (state.players === 2) {
       const now = performance.now();
       if (ghosts.hasPlayer() && now - (state.lastReady ?? -Infinity) >= 1000) {
         state.lastReady = now;

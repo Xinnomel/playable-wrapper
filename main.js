@@ -163,9 +163,9 @@ app.whenReady().then(async () => {
     pendingCommandKey = null;
   }
 
-  function makeGameWindow(target, bounds = { width: 1280, height: 720 }) {
+  function makeGameWindow(target, bounds = { width: 1280, height: 720 }, show = true) {
     const window = new BrowserWindow({
-      ...bounds, autoHideMenuBar: true,
+      ...bounds, show, autoHideMenuBar: true,
       webPreferences: { session: target, preload: path.join(__dirname, 'preload.js') },
     });
     window.webContents.on('before-input-event', onGameInput);
@@ -230,8 +230,13 @@ app.whenReady().then(async () => {
     const operation = raceTransition.then(async () => {
       if (win.isDestroyed() || (!enter && !inRace)) return;
       clearInputCapture();
-      pendingSeed = null;
       const previous = win;
+      const previousState = sessionState;
+      const previousSeed = pendingSeed;
+      const previousFlags = [...flags];
+      const previousSession = ses;
+      const previousRace = inRace;
+      pendingSeed = null;
       if (enter) {
         if (!raceSession) {
           raceSession = session.fromPartition('multiplayer-race');
@@ -246,15 +251,38 @@ app.whenReady().then(async () => {
       if (previous.isDestroyed()) return;
       const nextSession = enter ? raceSession : homeSession;
       const nextFlags = enter ? expandFlags([...launchFlags, 'speedrun', 'no-save', 'commands'], modOrder) : launchFlags;
+      const next = ses === nextSession ? previous : makeGameWindow(nextSession, previous.getBounds(), false);
+      win = next;
+      ses = nextSession;
+      inRace = enter;
       flags.clear();
       for (const flag of nextFlags) flags.add(flag);
-      inRace = enter;
-      if (ses !== nextSession) {
-        ses = nextSession;
-        win = makeGameWindow(ses, previous.getBounds());
-        previous.close();
+
+      try {
+        try {
+          await next.loadURL('game://app/index.html');
+        } catch (err) {
+          if ((err.code !== 'ERR_ABORTED' && err.errno !== -3) || next.isDestroyed()) throw err;
+          await next.loadURL('game://app/index.html');
+        }
+        if (next.isDestroyed()) return;
+        next.show();
+        next.focus();
+        if (next !== previous && !previous.isDestroyed()) previous.close();
+      } catch (err) {
+        if (next !== previous && !previous.isDestroyed()) {
+          win = previous;
+          ses = previousSession;
+          inRace = previousRace;
+          sessionState = previousState;
+          pendingSeed = previousSeed;
+          flags.clear();
+          for (const flag of previousFlags) flags.add(flag);
+          if (!next.isDestroyed()) next.close();
+          previous.focus();
+        }
+        throw err;
       }
-      await win.loadURL('game://app/index.html');
     });
     raceTransition = operation.catch(() => {});
     return operation;

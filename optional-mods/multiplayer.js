@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           multiplayer
 // @name         Multiplayer ghosts
-// @version      1.1.2
+// @version      1.1.3
 // @apiVersion   1
 // @description  Share a collision-free ghost with one racer in a private relay room.
 // @dependencies ghosts-api
@@ -37,6 +37,11 @@ function readAppearance(value) {
 function setAppearance(field, value) {
   appearance = { ...appearance, [field]: value };
   api.storage.set('appearance', appearance);
+  if (room?.profileSupport) sendProfile(room);
+}
+
+function sendProfile(state) {
+  if (state.code && state.profileSupport) state.socket.send(JSON.stringify({ type: 'profile', appearance }));
 }
 
 function relayAddress(input) {
@@ -115,7 +120,7 @@ function acceptPose(state, { frame, playerRig, appearance: peerAppearance }) {
   const previous = state.samples.at(-1);
   const at = previous ? Math.max(now, previous.at + 1) : now;
   const rig = state.peerRig;
-  const profile = readAppearance(peerAppearance);
+  const profile = readAppearance(peerAppearance ?? state.peerAppearance);
   state.samples.push({
     at, frame, rig, rigKey: rig ? rig.count + ':' + rig.signature : '',
     profile, appearanceKey: JSON.stringify(profile),
@@ -162,9 +167,16 @@ function drawPeer(state, timestamp) {
 
 function sendPose(state) {
   if (state.mode === 'speedrun' && state.phase !== 'running') {
-    if (state.players === 2 && state.phase === 'loading' && !state.ready && ghosts.hasPlayer()) {
-      state.ready = true;
-      state.socket.send(JSON.stringify({ type: 'race-ready', round: state.round }));
+    if (state.players === 2 && state.phase === 'loading') {
+      const now = performance.now();
+      if (ghosts.hasPlayer() && now - (state.lastReady ?? -Infinity) >= 1000) {
+        state.lastReady = now;
+        state.socket.send(JSON.stringify({ type: 'race-ready', round: state.round }));
+      }
+      if (now - (state.lastRaceStatus ?? -Infinity) >= 1000) {
+        state.lastRaceStatus = now;
+        updateRaceTable(state);
+      }
     }
     return;
   }
@@ -253,6 +265,7 @@ function routeMessage(state, data) {
       updateRaceTable(state);
     }
     state.chat = packet.chat === true;
+    state.profileSupport = packet.profiles === true;
     state.interval = setInterval(() => sendPose(state), SAMPLE_MS);
     state.animation = requestAnimationFrame((time) => drawPeer(state, time));
     api.ui.message('Private room ' + state.code + ' · Share this code with your friend.', 'ok');
@@ -262,6 +275,8 @@ function routeMessage(state, data) {
     state.players = packet.players;
     if (state.players === 1) {
       resetPeer(state);
+      state.peerAppearance = null;
+      state.peerName = null;
       if (state.mode === 'speedrun') {
         state.phase = 'waiting';
         state.voteText = null;
@@ -270,18 +285,24 @@ function routeMessage(state, data) {
         api.session.set('multiplayer-race-ready', false);
       }
     }
+    if (state.players === 2) sendProfile(state);
     if (state.mode === 'speedrun') updateRaceTable(state);
     api.ui.message('Room ' + state.code + (state.players === 2 ? ' · Both racers connected.' : ' · Waiting for a racer.'), 'ok');
+  } else if (state.code && packet.type === 'profile') {
+    state.peerAppearance = readAppearance(packet.appearance);
+    state.peerName = state.peerAppearance.username;
+    if (state.mode === 'speedrun') updateRaceTable(state);
   } else if (state.code && packet.type === 'pose') {
     acceptPose(state, packet);
     if (state.mode === 'speedrun') {
-      const peerName = readAppearance(packet.appearance).username || 'Racer';
+      const peerName = readAppearance(packet.appearance ?? state.peerAppearance).username || 'Racer';
       if (state.peerName !== peerName) { state.peerName = peerName; updateRaceTable(state); }
     }
   } else if (state.code && state.mode === 'speedrun' && typeof packet.type === 'string' && packet.type.startsWith('race-')) {
     racePacket(state, packet);
   } else if (packet.type === 'connection-closed') {
-    disconnect('Disconnected from the ghost room.', 'error');
+    const reason = typeof packet.reason === 'string' && packet.reason.trim() ? ' ' + packet.reason.trim().slice(0, 120) : '';
+    disconnect('Disconnected from the ghost room.' + reason, 'error');
   } else if (state.code && packet.type === 'chat') {
     const text = cleanChat(packet.text);
     if (text) {
@@ -315,7 +336,7 @@ function connect(type, code, mode = 'free') {
   if (mode === 'speedrun' && !api.race) return { error: 'Speedrun rooms require the updated wrapper.' };
   try {
     const address = relayAddress(endpoint);
-    const hello = { type, version: VERSION, build: ghosts.build, code, mode, lobby: true };
+    const hello = { type, version: VERSION, build: ghosts.build, code, mode, lobby: true, appearance };
     const socket = api.race ? persistentSocket() : new WebSocket(address);
     const state = roomState(socket, type === 'host', mode);
     room = state;
@@ -381,7 +402,8 @@ function updateRaceTable(state) {
     state.status = status;
   }
   state.status.textContent = state.phase === 'running' ? (state.voteText || 'Speedrun room · Round ' + state.round)
-    : state.phase === 'loading' ? 'Waiting for both games to load…'
+    : state.phase === 'loading' ? (ghosts.hasPlayer() ? 'Waiting for racers (' + (state.readyCount ?? 0) + '/2 ready)…'
+      : 'Start your game when prompted · ' + ghosts.status())
       : state.players === 2 ? state.voteText || 'Both racers joined · press F4 to begin' : 'Waiting for another racer…';
   const entries = [
     [appearance.username || 'You', state.localSplit],
@@ -390,6 +412,7 @@ function updateRaceTable(state) {
   entries.forEach(([name, split], i) => {
     const [racer, mission, time] = state.cells[i];
     racer.textContent = name;
+    racer.style.color = (i === 0 ? appearance.playerColor : state.peerAppearance?.playerColor) || '#fff';
     mission.textContent = split?.mission ?? '—';
     time.textContent = formatSplit(split?.splitMs);
   });
@@ -428,12 +451,15 @@ function racePacket(state, packet) {
   } else if (packet.type === 'race-reset' && (!state.round || packet.round > state.round)) {
     state.round = packet.round;
     state.phase = 'loading';
-    state.ready = false;
+    state.lastReady = undefined;
+    state.readyCount = 0;
     state.voteText = null;
     state.localSplit = FIRST_MISSION;
     state.peerSplit = FIRST_MISSION;
     api.session.set('multiplayer-race-ready', false);
     resetPeer(state);
+  } else if (packet.type === 'race-loading' && packet.round === state.round && [0, 1, 2].includes(packet.ready)) {
+    state.readyCount = packet.ready;
   } else if (packet.type === 'race-go' && packet.round === state.round) {
     state.phase = 'running';
     api.session.set('multiplayer-race-ready', true);
@@ -463,17 +489,6 @@ if (api.race) {
     room = roomState(persistentSocket(), false, 'free');
     for (const packet of packets) if (room) routeMessage(room, packet);
   }).catch((err) => api.log(err));
-}
-
-if (api.session.get('multiplayer-race')) {
-  const waitForOtherRacer = (event) => {
-    if (room?.phase === 'running' || !ghosts.hasPlayer()) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-  };
-  for (const type of ['keydown', 'keyup', 'mousedown', 'mouseup', 'click']) {
-    window.addEventListener(type, waitForOtherRacer, true);
-  }
 }
 
 function multiplayerCommand(args) {

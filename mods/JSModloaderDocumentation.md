@@ -1,7 +1,11 @@
 # Writing a mod
 
-A mod is a single `.js` file. To install one, drop it into `mods/` (built in) or into `<app data folder>/mods/` (yours).
-To share one, send the file.
+A mod is a single `.js` file. To install one, drop it into `<app data folder>/mods/`
+and restart the wrapper. Use `/mods folder` to open that folder. To share a mod
+or an update, send the file.
+
+This repository’s `mods/` directory contains starter copies. The wrapper copies
+them on first launch and runs the copies in your personal mods folder.
 
 The file starts with a short header, then the code:
 

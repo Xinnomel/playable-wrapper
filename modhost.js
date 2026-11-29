@@ -93,6 +93,26 @@ const scanMods = (dirs, disabled = []) => {
   return [...byId.values()];
 };
 
+// Seed the personal folder once, preserving existing mods by ID and filename.
+function installStarterMods(source, destination, marker) {
+  if (fs.existsSync(marker)) return;
+  // Fail before writing the marker if the installer resources are missing.
+  fs.accessSync(source, fs.constants.R_OK);
+  fs.mkdirSync(destination, { recursive: true });
+  const existingIds = new Set(scanMods([destination]).map((mod) => mod.id));
+  for (const starter of scanMods([source])) {
+    const filename = path.basename(starter.folder);
+    if (!starter.enabled || existingIds.has(starter.id) ||
+        !fs.statSync(starter.folder).isFile()) continue;
+    try {
+      fs.copyFileSync(starter.folder, path.join(destination, filename), fs.constants.COPYFILE_EXCL);
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+  }
+  fs.writeFileSync(marker, '');
+}
+
 // Drops mods whose dependencies are missing or off, then returns the rest in load order
 const orderMods = (mods) => {
   const byId = new Map(mods.map((m) => [m.id, m]));
@@ -143,4 +163,4 @@ const modScript = (mod) =>
   '<script>SunnyMods.load(' + JSON.stringify(mod.id) + ',function(api){\n' +
   mod.code.replace(/<\/script/gi, '<\\/script') + '\n});</script>';
 
-module.exports = { scanMods, orderMods, expandFlags, modScript, parseHeader, API_VERSION };
+module.exports = { scanMods, installStarterMods, orderMods, expandFlags, modScript, parseHeader, API_VERSION };

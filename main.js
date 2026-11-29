@@ -2,7 +2,7 @@ const { app, BrowserWindow, protocol, session, Menu, ipcMain, dialog, shell } = 
 const { Client: RPCClient } = require('@xhayper/discord-rpc');
 const fs = require('fs');
 const path = require('path');
-const { scanMods, orderMods, expandFlags, modScript } = require('./modhost');
+const { scanMods, installStarterMods, orderMods, expandFlags, modScript } = require('./modhost');
 
 const DISCORD_CLIENT_ID = '1575119186454118460';
 
@@ -51,8 +51,17 @@ app.whenReady().then(() => {
   const argvFlags = process.argv.filter((a) => a.startsWith('--')).map((a) => a.slice(2));
   const modsConfig = readJson(userFile('mods-config.json'), {});
   const disabledMods = Array.isArray(modsConfig.disabled) ? modsConfig.disabled : [];
-  const allMods = argvFlags.includes('no-mods')        // --no-mods: the game on its own
-    ? [] : scanMods([path.join(__dirname, 'mods'), userFile('mods')], disabledMods);
+  const modsDir = userFile('mods');
+  const noMods = argvFlags.includes('no-mods');
+  if (!noMods) {
+    const starters = app.isPackaged ? path.join(process.resourcesPath, 'starter-mods') : path.join(__dirname, 'mods');
+    try {
+      installStarterMods(starters, modsDir, userFile('starter-mods-installed'));
+    } catch (err) {
+      console.warn('Could not install starter mods:', err.message);
+    }
+  }
+  const allMods = noMods ? [] : scanMods([modsDir], disabledMods);
   const modOrder = orderMods(allMods);
   const flags = expandFlags(argvFlags, modOrder);       // mods can switch on other flags (--speedrun does)
   const NO_SAVE = flags.has('no-save');

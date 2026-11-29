@@ -30,18 +30,17 @@ without building or releasing a new wrapper.*
 | `--no-music` | Turns off music in the save automatically |
 | `--no-rpc` | Disables Discord RPC. Requires discord (JSMod) |
 
-## Speedruns and practice
+## *Speedruns and practice*
 
-After finishing all 21 missions with `--speedrun`, press **F10** to save a text summary
+*After finishing all 21 missions with `--speedrun`, press **F10** to save a text summary
 of your latest completed run. It includes split and segment times, time saved on each
 segment and cumulatively against your previous PB, total time saved, and your sum of best.
 The summary stays available after an F9 reset or app restart. Rebind it with
-`/keybind export <key>`.
+`/keybind export <key>`.*
 
-Use `/mission N [gear|all]` to practice in a throwaway session. Practice is included
-in the Speedrun mod.
+*Use `/mission N [gear|all]` to practice in a throwaway session.*
 
-*## Debug overlay*
+## *Debug overlay*
 
 *Press **F3** in any play mode or enter `/debug` with commands enabled. The overlay
 shows the wrapper and game versions, frame rate, render size, Unity status, and stats from the latest save.
@@ -49,7 +48,7 @@ Use `/keybind debug <key>` to rebind it.*
 
 Human's note; the debug menu isn't exceedingly useful like it is in Minecraft for example. It's just an easy way to check the version that's being run
 
-*## Windows installer*
+## *Windows installer*
 
 *Install the x64 setup executable from GitHub Releases. Place your local game files in
 `%APPDATA%\Sunny Bay Heroes\game\` so that `index.html` is directly inside that folder.
@@ -59,7 +58,7 @@ When moving from the portable build, close both apps before copying the old
 `SaveData\` contents into `%APPDATA%\Sunny Bay Heroes\`. Keep the portable copy as a backup.*
 
 
-*### Building and releasing*
+### *Building and releasing*
 
 *Run `npm ci` and `npm run dist:win` on Windows to build locally. The Windows installer
 workflow can also be run manually to produce an artifact for testing. To publish a
@@ -68,3 +67,5 @@ tag such as `v1.0.8`. The workflow checks the installer and publishes it with it
 update manifest and blockmap. Keep `game/` local when building and releasing.*
 
 Everything in italics is written by AI.
+
+AI Disclaimer: Everything in this project is written by AI. The whole thing. The game is too I'm pretty sure.

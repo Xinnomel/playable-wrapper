@@ -3,7 +3,7 @@ const http = require('node:http');
 const https = require('node:https');
 const { randomBytes } = require('node:crypto');
 const { WebSocket, WebSocketServer } = require('ws');
-const { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame } = require('./protocol');
+const { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance } = require('./protocol');
 
 function createRelay({ tls } = {}) {
   const rooms = new Map();
@@ -91,7 +91,7 @@ function createRelay({ tls } = {}) {
       const sample = sanitizeFrame(packet.frame, packet.playerRig);
       if (!sample) return reject('Invalid ghost pose.');
       for (const peer of room.players) {
-        if (peer !== socket) send(peer, { type: 'pose', ...sample });
+        if (peer !== socket) send(peer, { type: 'pose', ...sample, appearance: sanitizeAppearance(packet.appearance) });
       }
     });
 

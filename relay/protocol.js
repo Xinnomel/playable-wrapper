@@ -39,4 +39,15 @@ function sanitizeFrame(frame, rig) {
   return { frame: cleanFrame, playerRig };
 }
 
-module.exports = { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame };
+function sanitizeAppearance(value) {
+  if (!value || typeof value !== 'object') return null;
+  const name = typeof value.username === 'string' ? value.username.trim() : '';
+  const color = (hex) => typeof hex === 'string' && /^#[a-f0-9]{6}$/i.test(hex) ? hex.toLowerCase() : null;
+  return {
+    username: /^[^\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]{1,24}$/.test(name) ? name : null,
+    playerColor: color(value.playerColor),
+    carColor: color(value.carColor),
+  };
+}
+
+module.exports = { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance };

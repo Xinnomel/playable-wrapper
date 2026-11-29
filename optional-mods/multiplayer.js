@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           multiplayer
 // @name         Multiplayer ghosts
-// @version      1.0.4
+// @version      1.0.5
 // @apiVersion   1
 // @description  Share a collision-free ghost with one racer in a private relay room.
 // @dependencies ghosts-api
@@ -19,8 +19,24 @@ const SAMPLE_MS = 100;
 const PLAYBACK_DELAY = 200;
 const STALE_MS = 1500;
 const CODE = /^[A-F0-9]{16}$/;
+const HEX_COLOR = /^#[a-f0-9]{6}$/i;
+const NAME = /^[^\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]{1,24}$/;
 let endpoint = api.storage.get('relay', DEFAULT_RELAY);
+let appearance = readAppearance(api.storage.get('appearance', null));
 let room;
+
+function readAppearance(value) {
+  return {
+    username: typeof value?.username === 'string' && NAME.test(value.username.trim()) ? value.username.trim() : null,
+    playerColor: typeof value?.playerColor === 'string' && HEX_COLOR.test(value.playerColor) ? value.playerColor.toLowerCase() : null,
+    carColor: typeof value?.carColor === 'string' && HEX_COLOR.test(value.carColor) ? value.carColor.toLowerCase() : null,
+  };
+}
+
+function setAppearance(field, value) {
+  appearance = { ...appearance, [field]: value };
+  api.storage.set('appearance', appearance);
+}
 
 function relayAddress(input) {
   const url = new URL(input);
@@ -39,6 +55,7 @@ function resetPeer(state) {
   state.ghost?.dispose();
   state.ghost = null;
   state.ghostRig = null;
+  state.ghostAppearance = null;
   state.peerRig = null;
   state.samples.length = 0;
   state.view = null;
@@ -67,7 +84,7 @@ function validPose(value) {
     Math.abs(Math.hypot(...value.rotation) - 1) <= 0.05;
 }
 
-function acceptPose(state, { frame, playerRig }) {
+function acceptPose(state, { frame, playerRig, appearance: peerAppearance }) {
   if (state.players !== 2) return;
   if (!validPose(frame?.player) || typeof frame.inVehicle !== 'boolean') {
     state.rejected++;
@@ -95,7 +112,11 @@ function acceptPose(state, { frame, playerRig }) {
   const previous = state.samples.at(-1);
   const at = previous ? Math.max(now, previous.at + 1) : now;
   const rig = state.peerRig;
-  state.samples.push({ at, frame, rig, rigKey: rig ? rig.count + ':' + rig.signature : '' });
+  const profile = readAppearance(peerAppearance);
+  state.samples.push({
+    at, frame, rig, rigKey: rig ? rig.count + ':' + rig.signature : '',
+    profile, appearanceKey: JSON.stringify(profile),
+  });
   if (state.samples.length > 32) state.samples.shift();
 }
 
@@ -114,10 +135,15 @@ function drawPeer(state, timestamp) {
   while (samples.length > 1 && samples[1].at <= target) samples.shift();
   const [before, after] = samples;
   try {
-    if (!state.ghost || before.rigKey !== state.ghostRig) {
+    if (!state.ghost || before.rigKey !== state.ghostRig || before.appearanceKey !== state.ghostAppearance) {
       state.ghost?.dispose();
-      state.ghost = ghosts.createGhost({ playerRig: before.rig, solidVehicleFallback: true, playerLabel: 'Racer' });
+      state.ghost = ghosts.createGhost({
+        playerRig: before.rig, solidVehicleFallback: true,
+        playerLabel: before.profile.username || 'Racer',
+        playerColor: before.profile.playerColor, carColor: before.profile.carColor,
+      });
       state.ghostRig = before.rigKey;
+      state.ghostAppearance = before.appearanceKey;
     }
     const next = after?.rigKey === before.rigKey ? after : null;
     const fraction = next ? Math.min(1, (target - before.at) / (next.at - before.at)) : 0;
@@ -140,7 +166,7 @@ function sendPose(state) {
     if (!frame) return;
     state.localPosition = frame.player.position;
     const packet = JSON.stringify({
-      type: 'pose', frame, playerRig: frame.playerBones ? state.sampler.playerRig() : null,
+      type: 'pose', frame, playerRig: frame.playerBones ? state.sampler.playerRig() : null, appearance,
     });
     if (packet.length <= MAX_MESSAGE) {
       state.socket.send(packet);
@@ -221,6 +247,27 @@ function connect(type, code) {
 
 function multiplayerCommand(args) {
   const [action, value] = args;
+  if (action === 'username') {
+    if (value) {
+      const name = args.slice(1).join(' ').trim();
+      if (!NAME.test(name)) return { error: 'Username must be 1–24 characters.' };
+      setAppearance('username', name === 'default' ? null : name);
+    }
+    return 'Username: ' + (appearance.username || 'Racer');
+  }
+  if (['playercolor', 'playercolour', 'carcolor', 'carcolour'].includes(action)) {
+    const player = action.startsWith('player');
+    const field = player ? 'playerColor' : 'carColor';
+    const label = player ? 'Player ghost colour' : 'Car ghost colour';
+    if (value) {
+      const color = value.startsWith('#') ? value : '#' + value;
+      if (args.length !== 2 || (value !== 'default' && !HEX_COLOR.test(color))) {
+        return { error: 'Usage: /mp ' + action + ' #RRGGBB|default' };
+      }
+      setAppearance(field, value === 'default' ? null : color.toLowerCase());
+    }
+    return label + ': ' + (appearance[field] || 'default');
+  }
   if ((!action || action === 'status') && args.length <= 1) {
     if (!room) return 'Relay: ' + endpoint;
     return room.code ? 'Room ' + room.code + ' · ' + room.players + '/2 racers · ' + endpoint : 'Connecting to ' + endpoint;
@@ -254,7 +301,7 @@ function multiplayerCommand(args) {
     disconnect();
     return 'Left the ghost room.';
   }
-  return { error: 'Usage: /mp [status | debug | server <url|default> | host | join <code> | leave]' };
+  return { error: 'Usage: /mp [status | debug | username | playercolour | carcolour | server | host | join | leave]' };
 }
 api.commands.register('mp', multiplayerCommand, 'host or join a private two-player ghost room');
 api.commands.register('race', multiplayerCommand, 'alias for /mp');

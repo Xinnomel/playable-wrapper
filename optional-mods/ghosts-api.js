@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           ghosts-api
 // @name         Ghosts API
-// @version      1.0.3
+// @version      1.0.4
 // @apiVersion   1
 // @description  Samples local actors and renders collision-free ghosts for other mods.
 // ==/SunnyMod==
@@ -436,13 +436,13 @@ function drawGhost(ghost, a, b, fraction, timestamp) {
           api.ui.message('Car model unavailable. Showing the wireframe.', 'error');
         }
       }
-      if (!ghost.car) drawShape(context, CAR_POINTS, CAR_EDGES, car, project, '#60edff');
+      if (!ghost.car) drawShape(context, CAR_POINTS, CAR_EDGES, car, project, ghost.carColor || '#60edff');
       const playerFraction = b?.inVehicle === a.inVehicle ? fraction : 0;
       const player = blendPose(a.player, b?.player, playerFraction);
       const visible = playerVisible(ghost, player, a.inVehicle, camera, scratch, timestamp);
       if (visible) {
         if (!drawAnimatedPlayer(ghost, a, b, playerFraction, player, camera, scratch, rect, width, height)) {
-          drawShape(context, a.inVehicle ? SEATED_POINTS : WALKING_POINTS, PLAYER_EDGES, player, project, '#ffd580');
+          drawShape(context, a.inVehicle ? SEATED_POINTS : WALKING_POINTS, PLAYER_EDGES, player, project, ghost.playerColor || '#ffd580');
         }
       } else if (ghost.player) {
         drawCar(ghost.player.overlay, null, camera, scratch, rect, width, height);
@@ -455,7 +455,7 @@ function drawGhost(ghost, a, b, fraction, timestamp) {
       if (!visible) return 'blocked by scenery';
       context.font = '600 14px system-ui, sans-serif';
       context.textAlign = 'center';
-      context.fillStyle = '#ffd580';
+      context.fillStyle = ghost.playerColor || '#ffd580';
       context.fillText(ghost.playerLabel, x, Math.max(15, y));
       return 'in view';
     }
@@ -463,7 +463,10 @@ function drawGhost(ghost, a, b, fraction, timestamp) {
   return 'camera unavailable';
 }
 
-function createGhost({ playerRig = null, legacyModel = null, solidVehicleFallback = false, playerLabel = null } = {}) {
+function createGhost({
+  playerRig = null, legacyModel = null, solidVehicleFallback = false,
+  playerLabel = null, playerColor = null, carColor = null,
+} = {}) {
   if (!replay) throw new Error(probeStatus);
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
@@ -472,12 +475,17 @@ function createGhost({ playerRig = null, legacyModel = null, solidVehicleFallbac
   if (!scratch) throw new Error('Could not allocate ghost playback space.');
   canvas.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;';
   document.body.appendChild(canvas);
-  const ghost = { canvas, context, scratch, legacyModel, solidVehicleFallback, playerLabel };
+  const hex = /^#[a-f0-9]{6}$/i;
+  const ghost = {
+    canvas, context, scratch, legacyModel, solidVehicleFallback, playerLabel,
+    playerColor: typeof playerColor === 'string' && hex.test(playerColor) ? playerColor : null,
+    carColor: typeof carColor === 'string' && hex.test(carColor) ? carColor : null,
+  };
 
   if (playerRig) {
     try {
       const skin = getPlayerSkin(replay.replayPlayer.value >>> 0, playerRig);
-      ghost.player = { ...skin, overlay: createCarOverlay(skin, true), cache: new Map() };
+      ghost.player = { ...skin, overlay: createCarOverlay(skin, true, ghost.playerColor), cache: new Map() };
     } catch (err) {
       api.log(err);
       api.ui.message('Player model unavailable with this rig. Showing the wireframe.', 'error');
@@ -528,7 +536,7 @@ function selectPlaybackModel(ghost, id) {
   ghost.car = null;
   ghost.model = model;
   if (model) {
-    try { ghost.car = createCarOverlay(model); }
+    try { ghost.car = createCarOverlay(model, false, ghost.carColor); }
     catch (err) { api.log(err); }
   }
 }
@@ -647,7 +655,7 @@ function compileShader(gl, type, source) {
   return shader;
 }
 
-function createCarOverlay({ vertices, triangles }, player = false) {
+function createCarOverlay({ vertices, triangles }, player = false, color = null) {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'position:fixed;pointer-events:none;opacity:0.5;z-index:' +
     (player ? '2147483646' : '2147483645') + ';';
@@ -684,7 +692,9 @@ function createCarOverlay({ vertices, triangles }, player = false) {
   gl.deleteShader(fragment);
   gl.useProgram(program);
   gl.enable(gl.DEPTH_TEST);
-  gl.uniform3fv(gl.getUniformLocation(program, 'tint'), player ? [1, 0.74, 0.28] : [0.22, 0.83, 1]);
+  const tint = color ? [1, 3, 5].map((index) => parseInt(color.slice(index, index + 2), 16) / 255)
+    : player ? [1, 0.74, 0.28] : [0.22, 0.83, 1];
+  gl.uniform3fv(gl.getUniformLocation(program, 'tint'), tint);
 
   const vertexBuffer = gl.createBuffer();
   const indexBuffer = gl.createBuffer();

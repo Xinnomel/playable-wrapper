@@ -82,6 +82,11 @@ Both players need the same supported game build.
    again, or `/mp leave` to disconnect. Paste commands or codes with
    Cmd+V on macOS or Ctrl+V on Windows in the updated wrapper.
 
+Use `/mp username <name>`, `/mp playercolour #RRGGBB` and
+`/mp carcolour #RRGGBB` to change what other racers see. These settings
+are saved locally. Omit the value to see the current setting or use
+`default` to reset it.
+
 The mod defaults to the shared Render relay. If you previously set a custom
 address, use `/mp server default` to switch back.
 

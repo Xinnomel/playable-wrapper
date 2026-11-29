@@ -13,13 +13,13 @@ It's funny, this game is surprisingly good for speedrunning & preservation is co
 Currently, you can only mod the game with the JavaScript modloader included in the wrapper. In the future, I'll make a C# Loader similar to Harmony.
 There is some documentation for JSModloader in [ModsREADME.md](mods/JSModloaderDocumentation.md) (Thanks Claude)
 
-## Installing and editing mods
+*## Installing and editing mods*
 
-On the first launch with mods enabled, the wrapper copies the starter mods into your
+*On the first launch with mods enabled, the wrapper copies the starter mods into your
 personal mods folder. With commands enabled, use `/mods folder` to open it.
 Edit, replace, or remove files there, then restart the wrapper. Updates to the wrapper
 leave your installed mods alone. You can share a mod update as a single `.js` file
-without building or releasing a new wrapper.
+without building or releasing a new wrapper.*
 
 ### Startup arguments:
 
@@ -41,34 +41,30 @@ The summary stays available after an F9 reset or app restart. Rebind it with
 Use `/mission N [gear|all]` to practice in a throwaway session. Practice is included
 in the Speedrun mod.
 
-## Debug overlay
+*## Debug overlay*
 
-Press **F3** in any play mode or enter `/debug` with commands enabled. The overlay
+*Press **F3** in any play mode or enter `/debug` with commands enabled. The overlay
 shows the wrapper and game versions, frame rate, render size, Unity status, and stats from the latest save.
-Use `/keybind debug <key>` to rebind it.
+Use `/keybind debug <key>` to rebind it.*
 
-## Windows installer
+Human's note; the debug menu isn't exceedingly useful like it is in Minecraft for example. It's just an easy way to check the version that's being run
 
-Install the x64 setup executable from GitHub Releases. Place your local game files in
+*## Windows installer*
+
+*Install the x64 setup executable from GitHub Releases. Place your local game files in
 `%APPDATA%\Sunny Bay Heroes\game\` so that `index.html` is directly inside that folder.
 For a development launch, `game/` next to `package.json` also works.
 
 When moving from the portable build, close both apps before copying the old
-`SaveData\` contents into `%APPDATA%\Sunny Bay Heroes\`. Keep the portable copy as a backup.
+`SaveData\` contents into `%APPDATA%\Sunny Bay Heroes\`. Keep the portable copy as a backup.*
 
-### Automatic updates
 
-The installed Windows app checks GitHub on startup, downloads available updates in
-the background, and applies them when you quit. `--no-update` and `--speedrun`
-skip the check. The repository is private, so on each Windows PC set a user
-environment variable named `GH_TOKEN` to a fine-grained GitHub token for
-`Xinnomel/playable-wrapper` with **Contents: Read-only**. Open the app after setting
-the variable. Store the token on the Windows PC and keep it out of source and release files.
+*### Building and releasing*
 
-### Building and releasing
-
-Run `npm ci` and `npm run dist:win` on Windows to build locally. The Windows installer
+*Run `npm ci` and `npm run dist:win` on Windows to build locally. The Windows installer
 workflow can also be run manually to produce an artifact for testing. To publish a
 release, commit the desired version in both package files, then push a matching
 tag such as `v1.0.8`. The workflow checks the installer and publishes it with its
-update manifest and blockmap. Keep `game/` local when building and releasing.
+update manifest and blockmap. Keep `game/` local when building and releasing.*
+
+Everything in italics is written by AI.

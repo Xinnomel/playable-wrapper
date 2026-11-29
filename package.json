@@ -1,6 +1,6 @@
 {
   "name": "playable-wrapper",
-  "version": "1.0.13",
+  "version": "1.0.14",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -39,6 +39,7 @@
       "ytgame-shim.js",
       "fetch-game.js",
       "setup/**/*",
+      "speedrun-replays.js",
       "!game{,/**}",
       "!game.zip"
     ],
@@ -48,6 +49,13 @@
         "to": "starter-mods",
         "filter": [
           "*.js"
+        ]
+      },
+      {
+        "from": "optional-mods",
+        "to": "optional-mods",
+        "filter": [
+          "replay-probe.js"
         ]
       }
     ]

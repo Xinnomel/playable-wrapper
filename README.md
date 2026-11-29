@@ -48,6 +48,23 @@ Use `/keybind debug <key>` to rebind it.*
 
 Human's note; the debug menu isn't exceedingly useful like it is in Minecraft for example. It's just an easy way to check the version that's being run
 
+### Speedrun replays
+
+Copy `replay-probe.js` from `optional-mods/` into your personal mods folder.
+The Windows installer includes it in `resources/optional-mods/`.
+Existing installs also need the updated `speedrun.js` from `mods/` in the
+repository or `resources/starter-mods/` in the installed app. Restart the
+wrapper after copying the files.
+
+Launch with `--record` to record automatically from the first speedrun input
+through the final mission. Press **F2** after the run to export it into your
+local `replays/` folder. Open that folder with `/replay folder` and rebind
+the key with `/keybind export-replay <key>`.
+
+Launch with `--play-best` to race the fastest completed run you've recorded.
+The ghost starts with the timer. You can use both flags together, and either
+flag enables speedrun mode. The probe currently supports one Sunny Bay build.
+
 ## Volume
 
 Press `[` or `]` to lower or raise the volume by five percentage points.

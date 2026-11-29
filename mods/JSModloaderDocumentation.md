@@ -55,3 +55,27 @@ Built-in key: `reset` (F9) does a full reset; it only exists with `--commands` a
 Core commands: `/help`, `/keybind <action> <key> | list | defaults`, `/mods [list | folder | enable id | disable id]`, `/quit`.
 Mods can only talk to the app through this API (a fixed list of messages), but they run as ordinary page code,
 so only install mods you trust.
+
+
+## Ghosts API
+
+Declare `@dependencies ghosts-api` and request the service during mod initialization.
+
+```js
+let ghosts;
+api.events.emit('ghosts-api:request', (service) => { ghosts = service; });
+if (ghosts?.version !== 1) throw new Error('Ghosts API version 1 is required');
+```
+
+- `ghosts.hasPlayer()` reports whether the local player is ready. `ghosts.build`
+  identifies the supported game build.
+- `ghosts.createSampler()` returns a local sampler. Call `sample()` for a player
+  and vehicle frame, or `null` while gameplay is unavailable. `playerRig()`
+  gives the animation rig descriptor once sampled. Call `dispose()` when finished.
+- `ghosts.createGhost({ playerRig })` creates an independent renderer. Call
+  `draw(before, after, fraction, timestamp)` with sampled frames, a blend
+  fraction from 0 to 1, and the animation frame timestamp. `after` can be
+  omitted. Call `dispose()` to remove its overlays and free its resources.
+
+Replay owns the file format and the replay clock. A different mod can supply
+frames and timing to Ghosts API.

@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           ghosts-api
 // @name         Ghosts API
-// @version      1.0.2
+// @version      1.0.3
 // @apiVersion   1
 // @description  Samples local actors and renders collision-free ghosts for other mods.
 // ==/SunnyMod==
@@ -121,51 +121,142 @@ function instrument(bytes) {
 
 const nativeInstantiate = WebAssembly.instantiate;
 const nativeStreaming = WebAssembly.instantiateStreaming;
+const nativeCompile = WebAssembly.compile;
+const nativeCompileStreaming = WebAssembly.compileStreaming;
+const NativeInstance = WebAssembly.Instance;
+const NativeModule = WebAssembly.Module;
+const moduleSources = new WeakMap();
 let replay;
 let probeStatus = 'Waiting for the game to load.';
 
-async function loadForProbe(bytes, imports) {
-  try {
-    const hash = await crypto.subtle.digest('SHA-256', bytes);
-    const hex = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
-    if (hex !== BUILD_HASH) {
-      probeStatus = 'This game build is unsupported by the replay test.';
-    } else {
-      const patched = instrument(bytes);
-      const result = await nativeInstantiate.call(WebAssembly, patched, imports);
-      replay = result.instance.exports;
-      probeStatus = 'Replay probe is ready.';
-      return result;
-    }
-  } catch (err) {
-    probeStatus = 'Replay probe could not attach. See the console.';
-    api.log(err);
-  }
-  return nativeInstantiate.call(WebAssembly, bytes, imports);
+function byteView(source) {
+  if (ArrayBuffer.isView(source)) return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+  if (source instanceof ArrayBuffer) return new Uint8Array(source);
+  return null;
 }
 
-WebAssembly.instantiate = function (source, imports) {
-  if (source instanceof ArrayBuffer && source.byteLength === BUILD_LENGTH) {
-    return loadForProbe(new Uint8Array(source), imports);
+function looksLikeWasm(bytes) {
+  return bytes?.[0] === 0 && bytes[1] === 97 && bytes[2] === 115 && bytes[3] === 109;
+}
+
+async function prepareWasm(bytes, identified = false) {
+  if (!looksLikeWasm(bytes)) return null;
+  if (bytes.byteLength !== BUILD_LENGTH) {
+    if (identified && !replay) probeStatus = 'Unsupported game WASM size (' + bytes.byteLength + ' bytes).';
+    return null;
   }
-  if (ArrayBuffer.isView(source) && source.byteLength === BUILD_LENGTH) {
-    return loadForProbe(new Uint8Array(source.buffer, source.byteOffset, source.byteLength), imports);
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  const hex = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  if (hex !== BUILD_HASH) {
+    if (!replay) probeStatus = 'This game build is unsupported by Ghosts API.';
+    return null;
   }
-  return nativeInstantiate.apply(this, arguments);
+  return instrument(bytes);
+}
+
+function attachInstance(result) {
+  const exports = (result.instance || result).exports;
+  if (exports?.replayPlayer && exports.replayCameraRig && exports.replayTransform) {
+    replay = exports;
+    probeStatus = 'Ghosts API is ready.';
+  }
+  return result;
+}
+
+function reportAttachError(err) {
+  if (!replay) probeStatus = 'Ghosts API could not attach. See the console.';
+  api.log(err);
+}
+
+async function instantiateBytes(source, imports, identified = false) {
+  try {
+    const patched = await prepareWasm(byteView(source), identified);
+    if (patched) return attachInstance(await nativeInstantiate.call(WebAssembly, patched, imports));
+  } catch (err) {
+    reportAttachError(err);
+  }
+  return nativeInstantiate.call(WebAssembly, source, imports);
+}
+
+WebAssembly.instantiate = async function (source, imports) {
+  const bytes = byteView(source);
+  if (bytes?.byteLength === BUILD_LENGTH) return instantiateBytes(source, imports);
+
+  // Instantiation with a compiled Module returns an Instance directly.
+  const original = source instanceof NativeModule && moduleSources.get(source);
+  if (original) {
+    const result = await instantiateBytes(original, imports);
+    return result.instance;
+  }
+  return attachInstance(await nativeInstantiate.call(this, source, imports));
 };
+
+if (nativeCompile) {
+  WebAssembly.compile = async function (source, ...options) {
+    const bytes = byteView(source);
+    if (bytes?.byteLength === BUILD_LENGTH) {
+      try {
+        const patched = await prepareWasm(bytes);
+        if (patched) return await nativeCompile.call(this, patched, ...options);
+      } catch (err) {
+        reportAttachError(err);
+      }
+    }
+    return nativeCompile.call(this, source, ...options);
+  };
+}
+
+// These also cover Unity/browser paths that compile first and instantiate later.
+WebAssembly.Module = new Proxy(NativeModule, {
+  construct(target, args, newTarget) {
+    const module = Reflect.construct(target, args, newTarget);
+    const bytes = byteView(args[0]);
+    if (bytes?.byteLength === BUILD_LENGTH) moduleSources.set(module, bytes.slice());
+    return module;
+  },
+});
+WebAssembly.Instance = new Proxy(NativeInstance, {
+  construct(target, args, newTarget) {
+    return attachInstance(Reflect.construct(target, args, newTarget));
+  },
+});
+
+async function inspectStream(source) {
+  const response = await source;
+  const named = /\/SunnyBay-Playgama\.wasm(?:\.unityweb)?(?:[?#]|$)/i.test(response.url);
+  const anonymous = !response.url || response.url.startsWith('blob:');
+  const binType = /^application\/wasm(?:;|$)/i.test(response.headers.get('Content-Type') || '');
+  if (!response.ok || !(named || anonymous || binType)) return { response, bytes: null, named };
+  // Inspect a clone. The original response stays usable for Unity's normal fallback.
+  const bytes = new Uint8Array(await response.clone().arrayBuffer());
+  return { response, bytes, named };
+}
 
 if (nativeStreaming) {
   WebAssembly.instantiateStreaming = async function (source, imports) {
     const response = await source;
-    if (!response.ok || !/\/SunnyBay-Playgama\.wasm(?:\.unityweb)?(?:[?#]|$)/i.test(response.url)) {
-      return nativeStreaming.call(this, response, imports);
+    try {
+      const { bytes, named } = await inspectStream(response);
+      const patched = bytes && await prepareWasm(bytes, named);
+      if (patched) return attachInstance(await nativeInstantiate.call(WebAssembly, patched, imports));
+    } catch (err) {
+      reportAttachError(err);
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength !== BUILD_LENGTH) {
-      // Let Unity handle compression and its standard non-streaming fallback.
-      return nativeStreaming.call(this, new Response(bytes, { headers: response.headers }), imports);
+    return attachInstance(await nativeStreaming.call(this, response, imports));
+  };
+}
+
+if (nativeCompileStreaming) {
+  WebAssembly.compileStreaming = async function (source, ...options) {
+    const response = await source;
+    try {
+      const { bytes, named } = await inspectStream(response);
+      const patched = bytes && await prepareWasm(bytes, named);
+      if (patched) return await nativeCompile.call(WebAssembly, patched, ...options);
+    } catch (err) {
+      reportAttachError(err);
     }
-    return loadForProbe(bytes, imports);
+    return nativeCompileStreaming.call(this, response, ...options);
   };
 }
 
@@ -843,7 +934,12 @@ const ghosts = Object.freeze({
   version: 1,
   build: BUILD_HASH,
   maxBones: MAX_BONES,
-  status: () => probeStatus,
+  status: () => {
+    if (!replay && window.unityInstance && probeStatus === 'Waiting for the game to load.') {
+      return 'Unity loaded before Ghosts API attached. Restart and check the installed Ghosts API.';
+    }
+    return probeStatus;
+  },
   isAttached: () => Boolean(replay),
   hasPlayer: () => Boolean(replay?.replayPlayer.value),
   createSampler,

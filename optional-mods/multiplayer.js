@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           multiplayer
 // @name         Multiplayer ghosts
-// @version      1.1.0
+// @version      1.1.1
 // @apiVersion   1
 // @description  Share a collision-free ghost with one racer in a private relay room.
 // @dependencies ghosts-api
@@ -357,8 +357,8 @@ function updateRaceTable(state) {
     const panel = document.createElement('section');
     panel.setAttribute('aria-label', 'Speedrun room splits');
     panel.style.cssText = 'position:fixed;right:8px;top:8px;z-index:2147483647;pointer-events:none;' +
-      'background:rgba(0,0,0,.78);color:#fff;border-radius:6px;padding:8px 10px;max-width:calc(100vw - 36px);' +
-      'font:600 14px/1.4 ui-monospace,Menlo,Consolas,monospace;';
+      'background:rgba(0,0,0,.55);color:#fff;border-radius:6px;padding:4px 10px;max-width:calc(100vw - 36px);' +
+      'font:600 22px/1.2 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;';
     const status = document.createElement('div');
     const table = document.createElement('table');
     table.style.cssText = 'border-spacing:8px 3px;text-align:left;';

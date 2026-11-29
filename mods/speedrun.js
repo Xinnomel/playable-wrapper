@@ -1,8 +1,9 @@
 // ==SunnyMod==
 // @id           speedrun
 // @name         Speedrun
-// @version      1.3.0
+// @version      1.4.0
 // @apiVersion   1
+// @raceApi      1
 // @description  Timer, split summaries, personal bests, and mission practice.
 // @flag         --speedrun: --no-save, --no-music, --commands
 // ==/SunnyMod==
@@ -13,6 +14,7 @@
 // /mission N [gear|all]: restart the game with missions 1..N-1 done.
 //   gear = what those missions would have unlocked, all = everything.
 // Only works in a throwaway session (--no-save, which --speedrun switches on), so a real save is never touched.
+const inMultiplayerRace = Boolean(api.session.get('multiplayer-race'));
 const MISSION_NAMES = [
   'Start Your Engines', 'Two Wheels', 'Into The Blue', 'Bonk School', 'The Wheel Thief',
   'School Run', 'Splash Patrol', 'Ice Cream Dash', 'Rooftop Airlift', 'Turbo Tess',
@@ -49,6 +51,7 @@ const buildSave = (raw, n, gear, all) => {
 };
 
 api.commands.register('mission', (args) => {
+  if (inMultiplayerRace) return { error: 'Practice is unavailable in a speedrun room.' };
   if (!api.flags.has('no-save')) return { error: 'practice needs --no-save (or --speedrun)' };
   const n = /^\d+$/.test(args[0] || '') ? parseInt(args[0], 10) : NaN;
   if (!(n >= 1 && n <= MISSIONS)) return { error: 'usage: /mission 1-' + MISSIONS + ' [gear|all]' };
@@ -220,10 +223,14 @@ const finish = (ms) => {
   }
 };
 
-function emitSplit(id = 'm01', delta = null) {
+function emitSplit(id = 'm01', delta = null, splitMs = null) {
+  const nextMission = MISSION_NAMES.find((_, i) => !seen.has('m' + pad(i + 1, 2)));
   api.events.emit('speedrun:split', {
     mission: missionName(id),
     delta: delta === null ? null : fmtDelta(delta),
+    currentMission: nextMission || 'Finished',
+    splitMs,
+    finished: !nextMission,
   });
 }
 
@@ -241,13 +248,13 @@ api.events.on('save', (raw) => {
     const ref = PB?.splits?.find((split) => split.id === id);
     const delta = Number.isFinite(ref?.ms) ? ms - ref.ms : null;
     if (delta !== null) showDelta(delta);
-    emitSplit(id, delta);
+    emitSplit(id, delta, ms);
     if (seen.size >= MISSIONS) { finish(ms); break; }
   }
 });
 
 const begin = () => {
-  if (state !== 'idle') return;
+  if (state !== 'idle' || (inMultiplayerRace && !api.session.get('multiplayer-race-ready'))) return;
   state = 'running';
   start = Date.now();
   pausedAt = null;
@@ -265,6 +272,7 @@ window.addEventListener('mousedown', begin, true);
 api.keys.register('timer', 'F6', {
   onDown(e) {
     if (e.repeat) return;
+    if (inMultiplayerRace) return api.ui.message('Use F9 to request a race restart.', 'error');
     state = 'idle'; pausedAt = null; splits = []; seen.clear();
     api.events.emit('speedrun:reset');
     clearTimeout(hideT);
@@ -275,6 +283,7 @@ api.keys.register('timer', 'F6', {
 api.keys.register('pause', 'F7', {
   onDown(e) {
     if (e.repeat || state !== 'running') return;
+    if (inMultiplayerRace) return api.ui.message('The timer keeps running in a speedrun room.', 'error');
     if (pausedAt) { start += Date.now() - pausedAt; pausedAt = null; }
     else pausedAt = Date.now();
   },

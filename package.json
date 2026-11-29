@@ -40,6 +40,7 @@
       "fetch-game.js",
       "setup/**/*",
       "speedrun-replays.js",
+      "multiplayer-connection.js",
       "!game{,/**}",
       "!game.zip"
     ],

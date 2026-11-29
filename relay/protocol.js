@@ -57,4 +57,11 @@ function sanitizeChat(text) {
   return trimmed;
 }
 
-module.exports = { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance, sanitizeChat };
+function sanitizeRaceSplit(value) {
+  if (typeof value?.mission !== 'string' || !/^[^\x00-\x1f\x7f]{1,48}$/.test(value.mission) ||
+      typeof value.finished !== 'boolean' ||
+      (value.splitMs !== null && (!Number.isFinite(value.splitMs) || value.splitMs < 0 || value.splitMs > 86_400_000))) return null;
+  return { mission: value.mission, splitMs: value.splitMs, finished: value.finished };
+}
+
+module.exports = { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance, sanitizeChat, sanitizeRaceSplit };

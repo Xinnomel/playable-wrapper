@@ -3,7 +3,7 @@ const http = require('node:http');
 const https = require('node:https');
 const { randomBytes } = require('node:crypto');
 const { WebSocket, WebSocketServer } = require('ws');
-const { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance, sanitizeChat } = require('./protocol');
+const { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance, sanitizeChat, sanitizeRaceSplit } = require('./protocol');
 
 function createRelay({ tls } = {}) {
   const rooms = new Map();
@@ -25,6 +25,18 @@ function createRelay({ tls } = {}) {
 
   function updateRoom(room) {
     for (const player of room.players) send(player, { type: 'presence', players: room.players.size });
+  }
+
+  function broadcast(room, packet) {
+    for (const racer of room.players) send(racer, packet);
+  }
+
+  function resetRace(room) {
+    room.round++;
+    room.phase = 'loading';
+    room.ready.clear();
+    room.votes.clear();
+    broadcast(room, { type: 'race-reset', round: room.round });
   }
 
   sockets.on('connection', (socket) => {
@@ -68,11 +80,18 @@ function createRelay({ tls } = {}) {
         if (packet.type === 'host') {
           if (rooms.size >= 100) return reject('Relay is full. Try again later.');
           do { key = randomBytes(8).toString('hex').toUpperCase(); } while (rooms.has(key));
-          room = { key, build: packet.build, players: new Set() };
+          const mode = packet.mode === 'speedrun' ? 'speedrun' : 'free';
+          if (mode === 'speedrun' && packet.race !== true) return reject('This wrapper cannot host speedrun rooms.');
+          room = { key, build: packet.build, mode, players: new Set(), round: 0,
+            ready: new Set(), votes: new Set(), phase: 'waiting' };
           rooms.set(key, room);
         } else if (packet.type === 'join' && typeof packet.code === 'string' && CODE_PATTERN.test(packet.code)) {
           room = rooms.get(packet.code);
           if (!room) return reject('Room not found. Check the relay address and code.');
+          if (room.mode === 'speedrun' && packet.race !== true) {
+            room = null;
+            return reject('Install the updated wrapper and Speedrun mod to join this race.');
+          }
           if (room.players.size >= 2 || room.build !== packet.build) {
             const reason = room.players.size >= 2 ? 'This room already has two racers.' : 'The racers need the same game build.';
             room = null;
@@ -83,8 +102,34 @@ function createRelay({ tls } = {}) {
         }
         clearTimeout(handshakeLimit);
         room.players.add(socket);
-        send(socket, { type: 'room', code: room.key, build: room.build, chat: true });
+        send(socket, { type: 'room', code: room.key, build: room.build, chat: true, mode: room.mode });
         updateRoom(room);
+        if (room.mode === 'speedrun' && room.players.size === 2) resetRace(room);
+        return;
+      }
+
+      if (['race-ready', 'race-vote', 'race-split'].includes(packet.type)) {
+        if (room.mode !== 'speedrun' || room.players.size !== 2 || packet.round !== room.round) return;
+        if (packet.type === 'race-ready' && room.phase === 'loading') {
+          room.ready.add(socket);
+          if (room.ready.size === 2) {
+            room.phase = 'running';
+            broadcast(room, { type: 'race-go', round: room.round });
+          }
+        }
+        if (packet.type === 'race-vote' && room.phase === 'running') {
+          room.votes.add(socket);
+          if (room.votes.size === 2) resetRace(room);
+          else {
+            for (const racer of room.players) send(racer, { type: 'race-vote', round: room.round, own: racer === socket });
+          }
+        }
+        if (packet.type === 'race-split' && room.phase === 'running') {
+          const split = sanitizeRaceSplit(packet);
+          if (split) for (const racer of room.players) {
+            if (racer !== socket) send(racer, { type: 'race-split', round: room.round, ...split });
+          }
+        }
         return;
       }
 
@@ -119,6 +164,9 @@ function createRelay({ tls } = {}) {
       clearInterval(heartbeat);
       if (!room) return;
       room.players.delete(socket);
+      room.ready.clear();
+      room.votes.clear();
+      room.phase = 'waiting';
       if (room.players.size) updateRoom(room);
       else rooms.delete(room.key);
     });

@@ -222,6 +222,17 @@
   const save = { onLoad: (f) => { hooks.load.push(f); }, onSave: (f) => { hooks.save.push(f); }, raw: getSaveRaw };
   const presence = { set: (activity) => host.send('presence:set', activity) };
 
+  const localReset = flags.has('commands') && flags.has('no-save')
+    ? { defaultCode: 'F9', swallow: true, onDown: () => game.reset({ full: true }), owner: 'core' }
+    : null;
+  const setRoomReset = (handler) => {
+    if (handler) actions.reset = { defaultCode: 'F9', swallow: true, onDown: handler, owner: 'multiplayer' };
+    else if (localReset) actions.reset = localReset;
+    else delete actions.reset;
+    if (actions.reset && !bindings.reset) bindings.reset = 'F9';
+    queueSync();
+  };
+
   const makeApi = (id) => ({
     id,
     flags: { has: (name) => flags.has(name) },
@@ -242,7 +253,15 @@
     storage: storageFor(id),
     session, game, save, presence,
     ...(id === 'debug' && { versions: { wrapper: S.wrapperVersion, game: S.gameVersion } }),
-    ...(id === 'multiplayer' && { copyRoomCode: (code) => host.invoke('race:copy-code', code) }),
+    ...(id === 'multiplayer' && {
+      copyRoomCode: (code) => host.invoke('race:copy-code', code),
+      ...(typeof host.onRace === 'function' && {
+        race: {
+          onPacket: host.onRace, request: (action, data) => host.invoke('race:transport', action, data),
+          send: (packet) => host.send('race:packet', packet), setReset: setRoomReset,
+        },
+      }),
+    }),
     ...(id === 'replay-probe' && { replays: (action, data) => host.invoke('speedrun:replays', action, data) }),
     ...(id === 'speedrun' && { exportRun: (run) => host.invoke('speedrun:export', run) }),
     ui: { message: show, chat: showChat, prompt: openPrompt },
@@ -293,11 +312,5 @@
     return { error: 'usage: /mods [list | folder | enable <id> | disable <id>]' };
   }, 'list, open the folder, enable or disable mods');
 
-  // Full reset (game + save + practice mode): F9, rebindable. Only where it is allowed: a throwaway session with commands on.
-  if (flags.has('commands') && flags.has('no-save')) {
-    actions.reset = { defaultCode: 'F9', swallow: true, onDown: () => game.reset({ full: true }), owner: 'core' };
-    if (!bindings.reset) bindings.reset = 'F9';
-  }
-
-  queueSync();
+  setRoomReset(null);
 })();

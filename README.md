@@ -99,7 +99,19 @@ and keeps the room only while someone is connected. Your wrapper renders the
 other racer locally. Ghosts API learns exact models from cars you drive or
 pass nearby. A car whose model isn't available locally uses a solid placeholder.
 Saves, replay files, and game assets stay on each computer.
-This first version shares live ghosts. Each player starts their own timer.
+Ordinary rooms let you move around together with your normal saves.
+
+For a speedrun race, both players need the updated wrapper, Multiplayer,
+Ghosts API, and Speedrun mods. One player runs `/room host speedrun`; the
+other runs `/room join <code>`. When the second player joins, the wrapper
+opens a fresh temporary save for each racer. Start the game if prompted
+and wait for **Both racers are ready. Go!** Your timer starts on your
+first gameplay input. The top-right table shows both racers' current
+mission and latest cumulative split. Their live ghost stays visible.
+
+Press **F9** to request a restart. When the other player presses **F9**,
+both temporary saves reset and the room code stays the same. Use
+`/room leave` to return to your original session.
 
 To run the relay locally from the repo, use `npm --prefix relay ci` and
 `npm --prefix relay start`. Two clients on the same computer can use the

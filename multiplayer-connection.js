@@ -1,0 +1,79 @@
+const MAX_PACKET = 15_000;
+
+function relayURL(value) {
+  const url = new URL(value);
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if ((url.protocol !== 'wss:' && !(url.protocol === 'ws:' && local)) ||
+      url.username || url.password || url.search || url.hash || url.pathname !== '/ghosts') {
+    throw new Error('Invalid multiplayer relay address.');
+  }
+  return url.href;
+}
+
+function createMultiplayerConnection({ forward, reset, leave, Socket = WebSocket }) {
+  let active;
+
+  function connect(endpoint, hello, supportsRace) {
+    if (active) throw new Error('Leave your current room first.');
+    if (!['host', 'join'].includes(hello?.type)) throw new Error('Invalid room request.');
+    const socket = new Socket(relayURL(endpoint));
+    const state = { socket, room: null, presence: null, phase: null, round: 0 };
+    active = state;
+    socket.addEventListener('open', () => {
+      if (active === state) socket.send(JSON.stringify({ ...hello, race: supportsRace }));
+    });
+    socket.addEventListener('message', (event) => {
+      if (active !== state || typeof event.data !== 'string' || event.data.length > MAX_PACKET) return;
+      let packet;
+      try { packet = JSON.parse(event.data); } catch { return; }
+      if (!packet || typeof packet !== 'object') return;
+      if (packet.type === 'room') state.room = packet;
+      if (packet.type === 'presence') state.presence = packet;
+      if (state.room?.mode === 'speedrun') {
+        if (packet.type === 'race-reset' && Number.isSafeInteger(packet.round) && packet.round > state.round) {
+          state.round = packet.round;
+          state.phase = packet;
+          reset().catch(() => {
+            forward(JSON.stringify({ type: 'error', message: 'Could not reset the temporary race save.' }));
+            disconnect();
+          });
+          return;
+        }
+        if (packet.type === 'race-go' && packet.round === state.round) state.phase = packet;
+        if (packet.type === 'presence' && packet.players === 1) state.phase = null;
+      }
+      forward(event.data);
+    });
+    socket.addEventListener('close', () => {
+      if (active !== state) return;
+      active = null;
+      forward(JSON.stringify({ type: 'connection-closed' }));
+      if (state.room?.mode === 'speedrun') void leave();
+    });
+  }
+
+  function disconnect() {
+    const state = active;
+    if (!state) return;
+    active = null;
+    if (state.socket.readyState < Socket.CLOSING) state.socket.close();
+    if (state.room?.mode === 'speedrun') return leave();
+  }
+
+  return {
+    connect,
+    disconnect,
+    snapshot() {
+      if (!active?.room) return [];
+      const start = active.phase?.type === 'race-go' ? { type: 'race-reset', round: active.round } : null;
+      return [active.room, active.presence, start, active.phase].filter(Boolean).map((packet) => JSON.stringify(packet));
+    },
+    send(data) {
+      const socket = active?.socket;
+      if (socket?.readyState === Socket.OPEN && socket.bufferedAmount < MAX_PACKET * 4 &&
+          typeof data === 'string' && data.length <= MAX_PACKET) socket.send(data);
+    },
+  };
+}
+
+module.exports = { createMultiplayerConnection };

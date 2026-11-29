@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           multiplayer
 // @name         Multiplayer ghosts
-// @version      1.0.6
+// @version      1.1.0
 // @apiVersion   1
 // @description  Share a collision-free ghost with one racer in a private relay room.
 // @dependencies ghosts-api
@@ -66,6 +66,8 @@ function disconnect(message, kind = 'ok') {
   const state = room;
   if (!state) return;
   room = null;
+  state.table?.remove();
+  api.race?.setReset(null);
   clearTimeout(state.timeout);
   clearInterval(state.interval);
   cancelAnimationFrame(state.animation);
@@ -159,6 +161,13 @@ function drawPeer(state, timestamp) {
 }
 
 function sendPose(state) {
+  if (state.mode === 'speedrun' && state.phase !== 'running') {
+    if (state.players === 2 && state.phase === 'loading' && !state.ready && ghosts.hasPlayer()) {
+      state.ready = true;
+      state.socket.send(JSON.stringify({ type: 'race-ready', round: state.round }));
+    }
+    return;
+  }
   if (state.players !== 2 || !ghosts.hasPlayer() || state.socket.readyState !== WebSocket.OPEN ||
       state.socket.bufferedAmount > MAX_MESSAGE * 4) return;
   try {
@@ -228,7 +237,19 @@ function routeMessage(state, data) {
   } else if (packet.type === 'room' && !state.code && typeof packet.code === 'string' &&
       CODE.test(packet.code) && packet.build === ghosts.build) {
     clearTimeout(state.timeout);
+    if (state.requestedMode === 'speedrun' && packet.mode !== 'speedrun') {
+      disconnect('This relay does not support speedrun rooms yet.', 'error');
+      return;
+    }
     state.code = packet.code;
+    state.mode = packet.mode === 'speedrun' ? 'speedrun' : 'free';
+    if (state.mode === 'speedrun') {
+      state.phase = 'waiting';
+      state.localSplit = FIRST_MISSION;
+      state.peerSplit = FIRST_MISSION;
+      api.race?.setReset(requestRestart);
+      updateRaceTable(state);
+    }
     state.chat = packet.chat === true;
     state.interval = setInterval(() => sendPose(state), SAMPLE_MS);
     state.animation = requestAnimationFrame((time) => drawPeer(state, time));
@@ -237,10 +258,27 @@ function routeMessage(state, data) {
   } else if (state.code && packet.type === 'presence' && [1, 2].includes(packet.players)) {
     if (state.players === packet.players) return;
     state.players = packet.players;
-    if (state.players === 1) resetPeer(state);
+    if (state.players === 1) {
+      resetPeer(state);
+      if (state.mode === 'speedrun') {
+        state.phase = 'waiting';
+        state.peerSplit = FIRST_MISSION;
+        state.localSplit = FIRST_MISSION;
+        api.session.set('multiplayer-race-ready', false);
+      }
+    }
+    if (state.mode === 'speedrun') updateRaceTable(state);
     api.ui.message('Room ' + state.code + (state.players === 2 ? ' · Both racers connected.' : ' · Waiting for a racer.'), 'ok');
   } else if (state.code && packet.type === 'pose') {
     acceptPose(state, packet);
+    if (state.mode === 'speedrun') {
+      const peerName = readAppearance(packet.appearance).username || 'Racer';
+      if (state.peerName !== peerName) { state.peerName = peerName; updateRaceTable(state); }
+    }
+  } else if (state.code && state.mode === 'speedrun' && typeof packet.type === 'string' && packet.type.startsWith('race-')) {
+    racePacket(state, packet);
+  } else if (packet.type === 'connection-closed') {
+    disconnect('Disconnected from the ghost room.', 'error');
   } else if (state.code && packet.type === 'chat') {
     const text = cleanChat(packet.text);
     if (text) {
@@ -254,30 +292,164 @@ function routeMessage(state, data) {
   }
 }
 
-function connect(type, code) {
+function roomState(socket, hosting, requestedMode) {
+  return {
+    socket, hosting, requestedMode, players: 0, samples: [],
+    sent: 0, received: 0, rejected: 0, drawn: 0, skipped: 0,
+  };
+}
+
+function persistentSocket() {
+  return {
+    readyState: WebSocket.OPEN, bufferedAmount: 0,
+    send: api.race.send,
+    close() { this.readyState = WebSocket.CLOSING; void api.race.request('leave'); },
+  };
+}
+
+function connect(type, code, mode = 'free') {
   if (room) return { error: 'Use /mp leave before changing rooms.' };
+  if (mode === 'speedrun' && !api.race) return { error: 'Speedrun rooms require the updated wrapper.' };
   try {
-    const socket = new WebSocket(relayAddress(endpoint));
-    const state = {
-      socket, hosting: type === 'host', players: 0, samples: [],
-      sent: 0, received: 0, rejected: 0, drawn: 0, skipped: 0,
-    };
+    const address = relayAddress(endpoint);
+    const hello = { type, version: VERSION, build: ghosts.build, code, mode };
+    const socket = api.race ? persistentSocket() : new WebSocket(address);
+    const state = roomState(socket, type === 'host', mode);
     room = state;
     state.timeout = setTimeout(() => {
       if (room === state) disconnect('Could not reach the relay. Check the address.', 'error');
     }, 10_000);
-    socket.addEventListener('open', () => {
-      if (room === state) socket.send(JSON.stringify({ type, version: VERSION, build: ghosts.build, code }));
-    });
-    socket.addEventListener('message', (event) => {
-      if (room === state) routeMessage(state, event.data);
-    });
-    socket.addEventListener('close', () => {
-      if (room === state) disconnect(state.code ? 'Disconnected from the ghost room.' : 'Could not connect to the ghost relay.', 'error');
-    });
+    if (api.race) {
+      void api.race.request('connect', { endpoint: address, hello }).then((result) => {
+        if (room === state && result.error) disconnect(result.error, 'error');
+      }).catch(() => {
+        if (room === state) disconnect('Could not connect to the ghost relay.', 'error');
+      });
+    } else {
+      socket.addEventListener('open', () => {
+        if (room === state) socket.send(JSON.stringify(hello));
+      });
+      socket.addEventListener('message', (event) => {
+        if (room === state) routeMessage(state, event.data);
+      });
+      socket.addEventListener('close', () => {
+        if (room === state) disconnect(state.code ? 'Disconnected from the ghost room.' : 'Could not connect to the ghost relay.', 'error');
+      });
+    }
     return 'Connecting to the ghost relay…';
   } catch (err) {
     return { error: err.message };
+  }
+}
+
+const FIRST_MISSION = { mission: 'Start Your Engines', splitMs: null, finished: false };
+
+function formatSplit(ms) {
+  if (!Number.isFinite(ms)) return '—';
+  const value = Math.floor(ms);
+  return Math.floor(value / 60000) + ':' +
+    String(Math.floor(value / 1000) % 60).padStart(2, '0') + '.' + String(value % 1000).padStart(3, '0');
+}
+
+function updateRaceTable(state) {
+  if (!document.body) return;
+  if (!state.table) {
+    const panel = document.createElement('section');
+    panel.setAttribute('aria-label', 'Speedrun room splits');
+    panel.style.cssText = 'position:fixed;right:8px;top:8px;z-index:2147483647;pointer-events:none;' +
+      'background:rgba(0,0,0,.78);color:#fff;border-radius:6px;padding:8px 10px;max-width:calc(100vw - 36px);' +
+      'font:600 14px/1.4 ui-monospace,Menlo,Consolas,monospace;';
+    const status = document.createElement('div');
+    const table = document.createElement('table');
+    table.style.cssText = 'border-spacing:8px 3px;text-align:left;';
+    const head = table.createTHead().insertRow();
+    for (const title of ['Racer', 'Mission', 'Last split']) {
+      const th = document.createElement('th');
+      th.scope = 'col'; th.textContent = title; head.appendChild(th);
+    }
+    const body = table.createTBody();
+    state.cells = Array.from({ length: 2 }, () => {
+      const row = body.insertRow();
+      return Array.from({ length: 3 }, () => row.insertCell());
+    });
+    panel.append(status, table);
+    document.body.appendChild(panel);
+    state.table = panel;
+    state.status = status;
+  }
+  state.status.textContent = state.phase === 'running' ? (state.voteText || 'Speedrun room · Round ' + state.round)
+    : state.phase === 'loading' ? 'Waiting for both games to load…' : 'Waiting for another racer…';
+  const entries = [
+    [appearance.username || 'You', state.localSplit],
+    [state.players === 2 ? state.peerName || 'Racer' : '—', state.players === 2 ? state.peerSplit : null],
+  ];
+  entries.forEach(([name, split], i) => {
+    const [racer, mission, time] = state.cells[i];
+    racer.textContent = name;
+    mission.textContent = split?.mission ?? '—';
+    time.textContent = formatSplit(split?.splitMs);
+  });
+}
+
+function requestRestart(e) {
+  if (e.repeat) return;
+  if (room?.mode !== 'speedrun' || room.players !== 2 || room.phase !== 'running') {
+    api.ui.message('Both racers must be playing before you can request a restart.', 'error');
+    return;
+  }
+  room.socket.send(JSON.stringify({ type: 'race-vote', round: room.round }));
+}
+
+function racePacket(state, packet) {
+  if (!Number.isSafeInteger(packet.round) || packet.round < 1) return;
+  if (packet.type === 'race-reset' && (!state.round || packet.round > state.round)) {
+    state.round = packet.round;
+    state.phase = 'loading';
+    state.ready = false;
+    state.voteText = null;
+    state.localSplit = FIRST_MISSION;
+    state.peerSplit = FIRST_MISSION;
+    api.session.set('multiplayer-race-ready', false);
+    resetPeer(state);
+  } else if (packet.type === 'race-go' && packet.round === state.round) {
+    state.phase = 'running';
+    api.session.set('multiplayer-race-ready', true);
+    api.ui.message('Both racers are ready. Go!', 'ok');
+  } else if (packet.type === 'race-vote' && packet.round === state.round) {
+    state.voteText = packet.own ? 'Restart requested · waiting for the other racer'
+      : 'Restart requested · press F9 to agree';
+  } else if (packet.type === 'race-split' && packet.round === state.round &&
+      typeof packet.mission === 'string' && packet.mission.length <= 48 &&
+      (packet.splitMs === null || Number.isFinite(packet.splitMs))) {
+    state.peerSplit = { mission: packet.mission, splitMs: packet.splitMs, finished: packet.finished === true };
+  }
+  updateRaceTable(state);
+}
+
+api.events.on('speedrun:split', (split) => {
+  if (room?.mode !== 'speedrun' || room.phase !== 'running' || typeof split?.currentMission !== 'string') return;
+  room.localSplit = { mission: split.currentMission, splitMs: split.splitMs ?? null, finished: split.finished };
+  room.socket.send(JSON.stringify({ type: 'race-split', round: room.round, ...room.localSplit }));
+  updateRaceTable(room);
+});
+
+if (api.race) {
+  api.race.onPacket((packet) => { if (room) routeMessage(room, packet); });
+  void api.race.request('snapshot').then(({ packets }) => {
+    if (room || !packets?.length) return;
+    room = roomState(persistentSocket(), false, 'free');
+    for (const packet of packets) if (room) routeMessage(room, packet);
+  }).catch((err) => api.log(err));
+}
+
+if (api.session.get('multiplayer-race')) {
+  const waitForOtherRacer = (event) => {
+    if (room?.phase === 'running' || !ghosts.hasPlayer()) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  for (const type of ['keydown', 'keyup', 'mousedown', 'mouseup', 'click']) {
+    window.addEventListener(type, waitForOtherRacer, true);
   }
 }
 
@@ -289,6 +461,7 @@ function multiplayerCommand(args) {
       const name = args.slice(1).join(' ').trim();
       if (!NAME.test(name)) return { error: 'Username must be 1–24 characters.' };
       setAppearance('username', name === 'default' ? null : name);
+      if (room?.mode === 'speedrun') updateRaceTable(room);
     }
     return 'Username: ' + (appearance.username || 'Racer');
   }
@@ -329,7 +502,9 @@ function multiplayerCommand(args) {
       return 'Relay: ' + endpoint;
     } catch (err) { return { error: err.message }; }
   }
-  if (action === 'host' && args.length === 1) return connect('host');
+  if (action === 'host' && (args.length === 1 || (args.length === 2 && value === 'speedrun'))) {
+    return connect('host', undefined, value === 'speedrun' ? 'speedrun' : 'free');
+  }
   if (action === 'join' && args.length === 2) {
     const code = value.toUpperCase();
     return CODE.test(code) ? connect('join', code) : { error: 'Enter the 16-character room code.' };
@@ -338,10 +513,11 @@ function multiplayerCommand(args) {
     disconnect();
     return 'Left the ghost room.';
   }
-  return { error: 'Usage: /mp [status | debug | say | username | playercolour | carcolour | server | host | join | leave]' };
+  return { error: 'Usage: /mp [status | debug | say | username | playercolour | carcolour | server | host [speedrun] | join | leave]' };
 }
 api.commands.register('mp', multiplayerCommand, 'host or join a private two-player ghost room');
 api.commands.register('race', multiplayerCommand, 'alias for /mp');
+api.commands.register('room', multiplayerCommand, 'host or join a multiplayer room');
 
 if (api.ui.prompt) {
   api.keys.register('chat', 'KeyT', {
@@ -355,4 +531,12 @@ if (api.ui.prompt) {
   });
 }
 
-window.addEventListener('pagehide', () => disconnect());
+window.addEventListener('pagehide', () => {
+  if (room?.mode !== 'speedrun') disconnect();
+  else {
+    clearInterval(room.interval);
+    cancelAnimationFrame(room.animation);
+    resetPeer(room);
+    room.sampler?.dispose();
+  }
+});

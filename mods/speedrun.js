@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           speedrun
 // @name         Speedrun
-// @version      1.1.0
+// @version      1.2.0
 // @apiVersion   1
 // @description  Timer, split summaries, personal bests, and mission practice.
 // @flag         --speedrun: --no-save, --no-music, --commands
@@ -13,7 +13,15 @@
 // /mission N [gear|all]: restart the game with missions 1..N-1 done.
 //   gear = what those missions would have unlocked, all = everything.
 // Only works in a throwaway session (--no-save, which --speedrun switches on), so a real save is never touched.
-const MISSIONS = 21;                              // missions in the game (m01..m21)
+const MISSION_NAMES = [
+  'Start Your Engines', 'Two Wheels', 'Into The Blue', 'Bonk School', 'The Wheel Thief',
+  'School Run', 'Splash Patrol', 'Ice Cream Dash', 'Rooftop Airlift', 'Turbo Tess',
+  'Market Run', 'Clank at the Docks', 'Harbour Patrol', 'Beach Taxi', 'Chopper Chaz',
+  'Waffles on the Roof', 'Storm Watch', 'The Stakeout', 'Scrapyard Raid', 'Baron Rust',
+  'The Grand Race',
+];
+const MISSIONS = MISSION_NAMES.length;
+const missionName = (id) => MISSION_NAMES[Number(id.slice(1)) - 1] ?? id;
 const GEAR_KEYS = ['hasBat', 'hasBlaster', 'hasScooter', 'hasCar', 'hasSportsCar', 'hasHeli', 'hasBoat'];
 // What each mission hands out when you finish it (from playing the game)
 const UNLOCKS = { 1: 'hasCar', 2: 'hasScooter', 3: 'hasHeli', 4: 'hasBat', 7: 'hasBlaster', 12: 'hasSportsCar' };
@@ -76,22 +84,29 @@ let lastRun = api.storage.get('lastRun', null);
 const oldSignNote = 'Positive time saved means faster than the previous PB.';
 const signNote = 'Negative means faster than the previous PB. Positive means slower.';
 
-if (lastRun?.summary?.includes(oldSignNote)) {
-  // Older exports stored the formatted report with the opposite sign convention.
-  const flip = (value) => /^[+-]/.test(value) && !/^\+0\.000$/.test(value)
+if (typeof lastRun?.summary === 'string') {
+  // Upgrade stored reports so re-exporting uses mission names and the timer's signs.
+  const oldSigns = lastRun.summary.includes(oldSignNote);
+  const totalPrefix = 'Total time saved vs previous PB: ';
+  const flip = (value) => /^[+-]/.test(value) && value !== '+0.000'
     ? (value[0] === '+' ? '-' : '+') + value.slice(1) : value;
   const summary = lastRun.summary.split('\n').map((line) => {
     if (line === oldSignNote) return signNote;
-    const totalPrefix = 'Total time saved vs previous PB: ';
-    if (line.startsWith(totalPrefix)) return totalPrefix + flip(line.slice(totalPrefix.length));
+    if (oldSigns && line.startsWith(totalPrefix)) return totalPrefix + flip(line.slice(totalPrefix.length));
     if (!/^m\d{2} \| /.test(line)) return line;
     const columns = line.split(' | ');
-    columns[3] = flip(columns[3]);
-    columns[4] = flip(columns[4]);
+    if (columns.length !== 6) return line;
+    columns[0] = missionName(columns[0]);
+    if (oldSigns) {
+      columns[3] = flip(columns[3]);
+      columns[4] = flip(columns[4]);
+    }
     return columns.join(' | ');
   }).join('\n');
-  lastRun = { ...lastRun, summary };
-  api.storage.set('lastRun', lastRun);
+  if (summary !== lastRun.summary) {
+    lastRun = { ...lastRun, summary };
+    api.storage.set('lastRun', lastRun);
+  }
 }
 const bestSegments = { ...api.storage.get('bestSegments', {}) };
 
@@ -143,7 +158,7 @@ const summarize = ({ date, total, splits: runSplits }, previousPB) => {
     '',
     'Mission | Split time | Segment time | Segment saved | Cumulative saved | Best segment',
     ...runSplits.map(({ id, ms }) => [
-      id, fmt(ms), fmt(segments.get(id)), saved(previousSegments.get(id), segments.get(id)),
+      missionName(id), fmt(ms), fmt(segments.get(id)), saved(previousSegments.get(id), segments.get(id)),
       saved(previousSplits.get(id), ms), fmt(bestSegments[id]),
     ].join(' | ')),
     '',
@@ -171,6 +186,7 @@ api.onReady(() => {
     el.style.color = state === 'done' ? '#7CFC8A' : '#fff';
   }, 50);
   el.textContent = fmt(0);
+  emitSplit();
 });
 
 const showDelta = (d) => {
@@ -203,6 +219,13 @@ const finish = (ms) => {
   }
 };
 
+function emitSplit(id = 'm01', delta = null) {
+  api.events.emit('speedrun:split', {
+    mission: missionName(id),
+    delta: delta === null ? null : fmtDelta(delta),
+  });
+}
+
 // Every save write: each newly completed mission is a split
 api.events.on('save', (raw) => {
   if (state !== 'running') return;
@@ -215,7 +238,9 @@ api.events.on('save', (raw) => {
     const ms = elapsed();
     splits.push({ id: id, ms: ms });
     const ref = PB?.splits?.find((split) => split.id === id);
-    if (ref) showDelta(ms - ref.ms);
+    const delta = Number.isFinite(ref?.ms) ? ms - ref.ms : null;
+    if (delta !== null) showDelta(delta);
+    emitSplit(id, delta);
     if (seen.size >= MISSIONS) { finish(ms); break; }
   }
 });
@@ -223,12 +248,12 @@ api.events.on('save', (raw) => {
 const begin = () => {
   if (state === 'idle') { state = 'running'; start = Date.now(); pausedAt = null; }
 };
-// Keys that should not count as the first input: modifiers and our own control keys
-const MODS = ['AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight',
-  'ControlLeft', 'ControlRight', 'MetaLeft', 'MetaRight', 'CapsLock'];
+// Fullscreen, modifiers, and mod keybinds leave the timer idle.
+const NON_START_KEYS = ['AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight',
+  'ControlLeft', 'ControlRight', 'MetaLeft', 'MetaRight', 'CapsLock', 'F11'];
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
-  if (!MODS.includes(e.code) && !api.keys.codes().includes(e.code)) begin();
+  if (!NON_START_KEYS.includes(e.code) && !api.keys.codes().includes(e.code)) begin();
 }, true);
 window.addEventListener('mousedown', begin, true);
 
@@ -238,6 +263,7 @@ api.keys.register('timer', 'F6', {
     state = 'idle'; pausedAt = null; splits = []; seen.clear();
     clearTimeout(hideT);
     if (dl) dl.style.display = 'none';
+    emitSplit();
   },
 });
 api.keys.register('pause', 'F7', {

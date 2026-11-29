@@ -1,9 +1,9 @@
 // ==SunnyMod==
 // @id           volume
 // @name         Master volume
-// @version      1.0.0
+// @version      1.1.0
 // @apiVersion   1
-// @description  Set the game volume with /volume 0–100. The setting is saved.
+// @description  Adjust master volume with [ and ] or /volume 0–100. The setting is saved.
 // ==/SunnyMod==
 
 const savedVolume = api.storage.get('percent', 100);
@@ -51,16 +51,34 @@ AudioNodeClass.prototype.disconnect = function (destination, ...args) {
   return nativeDisconnect.apply(this, arguments);
 };
 
+function setVolume(value) {
+  const next = Math.max(0, Math.min(100, value));
+  if (next !== percent) {
+    percent = next;
+    for (const [context, output] of outputs) {
+      output.gain.setTargetAtTime(percent / 100, context.currentTime, 0.01);
+    }
+    api.storage.set('percent', percent);
+  }
+  return 'Volume: ' + percent + '%';
+}
+
 api.commands.register('volume', (args) => {
   if (!args.length) return 'Volume: ' + percent + '%';
   if (args.length !== 1 || !/^(?:100|[0-9]{1,2})$/.test(args[0])) {
     return { error: 'Usage: /volume 0–100' };
   }
-
-  percent = Number(args[0]);
-  for (const [context, output] of outputs) {
-    output.gain.setTargetAtTime(percent / 100, context.currentTime, 0.01);
-  }
-  api.storage.set('percent', percent);
-  return 'Volume: ' + percent + '%';
+  return setVolume(Number(args[0]));
 }, 'show or set master volume: /volume [0–100]');
+
+for (const [action, key, step] of [
+  ['volume-down', 'BracketLeft', -5],
+  ['volume-up', 'BracketRight', 5],
+]) {
+  api.keys.register(action, key, {
+    swallow: true,
+    onDown(e) {
+      if (!e.repeat) api.ui.message(setVolume(percent + step), 'ok');
+    },
+  });
+}

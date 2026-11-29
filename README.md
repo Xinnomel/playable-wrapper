@@ -50,9 +50,11 @@ Human's note; the debug menu isn't exceedingly useful like it is in Minecraft fo
 
 ## Volume
 
-With `--commands` or `--speedrun`, type `/volume 25` to set the game's master
-volume to 25%. Use `/volume` to check the current setting, or `/volume 0` to mute.
-The mod remembers the setting across launches.
+Press `[` or `]` to lower or raise the volume by five percentage points.
+With `--commands` or `--speedrun`, use `/volume 25` to set it to 25%, `/volume`
+to check the setting, or `/volume 0` to mute. Rebind the keys with
+`/keybind volume-down <key>` and `/keybind volume-up <key>`.
+The mod remembers the volume across launches.
 
 ## *First launch*
 

@@ -1,16 +1,27 @@
 // ==SunnyMod==
 // @id           discord
 // @name         Discord presence
-// @version      1.0.0
+// @version      1.1.0
 // @apiVersion   1
-// @description  Shows missions done and coins on your Discord profile. Turn off with --no-rpc.
+// @description  Shows the latest speedrun split or your mission count and coins on Discord. Turn off with --no-rpc.
 // ==/SunnyMod==
 
 // The app owns the Discord connection; this mod only says what to show.
 if (api.flags.has('no-rpc')) return;
 
 const startedAt = Date.now();
+let speedrunSplit;
+api.events.on('speedrun:split', (split) => {
+  speedrunSplit = split;
+  update();
+});
 const update = () => {
+  if (speedrunSplit) {
+    const { mission, delta } = speedrunSplit;
+    const state = delta === null ? mission : mission + ' · ' + delta;
+    api.presence.set({ details: 'Speedrunning', state, largeImageKey: 'icon' });
+    return;
+  }
   let state = 'Exploring Sunny Bay';
   try {
     const save = JSON.parse(JSON.parse(api.save.raw()).sunnybay_save_v1);

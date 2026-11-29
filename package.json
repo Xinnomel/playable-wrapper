@@ -1,6 +1,6 @@
 {
   "name": "playable-wrapper",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -37,8 +37,17 @@
       "modhost.js",
       "modloader.js",
       "ytgame-shim.js",
-      "mods/**/*",
-      "!game{,/**}"
+      "!game{,/**}",
+      "!game.zip"
+    ],
+    "extraResources": [
+      {
+        "from": "mods",
+        "to": "starter-mods",
+        "filter": [
+          "*.js"
+        ]
+      }
     ]
   },
   "allowScripts": {

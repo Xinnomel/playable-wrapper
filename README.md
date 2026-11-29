@@ -10,8 +10,16 @@ It's funny, this game is surprisingly good for speedrunning & preservation is co
 
 # How do I mod the game?
 
-Currently, you can only mod the game with JSModloader, which is bundled with the game. In the future, I'll make a C# Loader similar to Harmony.
+Currently, you can only mod the game with the JavaScript modloader included in the wrapper. In the future, I'll make a C# Loader similar to Harmony.
 There is some documentation for JSModloader in [ModsREADME.md](mods/JSModloaderDocumentation.md) (Thanks Claude)
+
+## Installing and editing mods
+
+On the first launch with mods enabled, the wrapper copies the starter mods into your
+personal mods folder. With commands enabled, use `/mods folder` to open it.
+Edit, replace, or remove files there, then restart the wrapper. Updates to the wrapper
+leave your installed mods alone. You can share a mod update as a single `.js` file
+without building or releasing a new wrapper.
 
 ### Startup arguments:
 
@@ -31,7 +39,7 @@ The summary stays available after an F9 reset or app restart. Rebind it with
 `/keybind export <key>`.
 
 Use `/mission N [gear|all]` to practice in a throwaway session. Practice is included
-in the Speedrun mod. Use `/mods folder` to open the folder for your own mods.
+in the Speedrun mod.
 
 ## Debug overlay
 

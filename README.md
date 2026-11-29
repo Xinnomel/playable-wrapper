@@ -103,9 +103,10 @@ Ordinary rooms let you move around together with your normal saves.
 
 For a speedrun race, both players need the updated wrapper, Multiplayer,
 Ghosts API, and Speedrun mods. One player runs `/room host speedrun`; the
-other runs `/room join <code>`. When the second player joins, the wrapper
-opens a fresh temporary save for each racer. Start the game if prompted
-and wait for **Both racers are ready. Go!** Your timer starts on your
+other runs `/room join <code>`. Both players stay in the lobby until one
+presses **F4** to propose a start and the other presses **F4** to agree.
+`/room begin` also works. Then both wrappers open fresh temporary saves.
+Start the game if prompted and wait for **Both racers are ready. Go!** Your timer starts on your
 first gameplay input. The top-right table shows both racers' current
 mission and latest cumulative split. Their live ghost stays visible.
 

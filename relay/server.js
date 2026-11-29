@@ -81,14 +81,14 @@ function createRelay({ tls } = {}) {
           if (rooms.size >= 100) return reject('Relay is full. Try again later.');
           do { key = randomBytes(8).toString('hex').toUpperCase(); } while (rooms.has(key));
           const mode = packet.mode === 'speedrun' ? 'speedrun' : 'free';
-          if (mode === 'speedrun' && packet.race !== true) return reject('This wrapper cannot host speedrun rooms.');
+          if (mode === 'speedrun' && (packet.race !== true || packet.lobby !== true)) return reject('Update the multiplayer mod to host a speedrun room.');
           room = { key, build: packet.build, mode, players: new Set(), round: 0,
             ready: new Set(), votes: new Set(), phase: 'waiting' };
           rooms.set(key, room);
         } else if (packet.type === 'join' && typeof packet.code === 'string' && CODE_PATTERN.test(packet.code)) {
           room = rooms.get(packet.code);
           if (!room) return reject('Room not found. Check the relay address and code.');
-          if (room.mode === 'speedrun' && packet.race !== true) {
+          if (room.mode === 'speedrun' && (packet.race !== true || packet.lobby !== true)) {
             room = null;
             return reject('Install the updated wrapper and Speedrun mod to join this race.');
           }
@@ -102,14 +102,23 @@ function createRelay({ tls } = {}) {
         }
         clearTimeout(handshakeLimit);
         room.players.add(socket);
-        send(socket, { type: 'room', code: room.key, build: room.build, chat: true, mode: room.mode });
+        send(socket, {
+          type: 'room', code: room.key, build: room.build, chat: true, mode: room.mode,
+          ...(room.mode === 'speedrun' && { lobby: true, round: room.round }),
+        });
         updateRoom(room);
-        if (room.mode === 'speedrun' && room.players.size === 2) resetRace(room);
         return;
       }
 
-      if (['race-ready', 'race-vote', 'race-split'].includes(packet.type)) {
+      if (['race-begin', 'race-ready', 'race-vote', 'race-split'].includes(packet.type)) {
         if (room.mode !== 'speedrun' || room.players.size !== 2 || packet.round !== room.round) return;
+        if (packet.type === 'race-begin' && room.phase === 'waiting') {
+          room.votes.add(socket);
+          if (room.votes.size === 2) resetRace(room);
+          else for (const racer of room.players) {
+            send(racer, { type: 'race-begin', round: room.round, own: racer === socket });
+          }
+        }
         if (packet.type === 'race-ready' && room.phase === 'loading') {
           room.ready.add(socket);
           if (room.ready.size === 2) {

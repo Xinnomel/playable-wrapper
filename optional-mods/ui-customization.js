@@ -1,3 +1,433 @@
+// ==SunnyMod==
+// @id           ui-customization
+// @name         UI Customization
+// @version      0.16.1
+// @apiVersion   1
+// @dependencies unity-hook-api
+// @replaces     banner-layout
+// @description  Customize Unity HUD panels with per-element JSON settings.
+// ==/SunnyMod==
+
+/* ==SunnyConfig==
+{
+  "mission-banner.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": true
+    },
+    "accent": true,
+    "text": {
+      "title": null,
+      "body": null,
+      "distance": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "notification-toast.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": true
+    },
+    "text": {
+      "body": null,
+      "font": null,
+      "outline": false
+    },
+    "icon": false,
+    "iconBackground": null
+  },
+  "tip.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": true
+    },
+    "accent": true,
+    "icon": true,
+    "iconBackground": null,
+    "text": {
+      "title": null,
+      "body": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "interaction-prompt.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": false
+    },
+    "showKey": true,
+    "keyBackground": null,
+    "text": {
+      "body": null,
+      "key": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "wrong-way.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "midnight",
+      "color": null,
+      "opacity": 0
+    },
+    "text": {
+      "body": "#FFF0D6",
+      "font": "system-ui, sans-serif",
+      "outline": false
+    }
+  },
+  "mission-timer.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "text": {
+      "body": "#FFFFFF",
+      "font": "system-ui, sans-serif",
+      "outline": false
+    }
+  },
+  "mission-results.json": {
+    "enabled": true,
+    "background": {
+      "style": "midnight",
+      "color": null,
+      "opacity": 0.74
+    },
+    "text": {
+      "title": "#FFF0D6",
+      "subtitle": null,
+      "body": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "daily-gift.json": {
+    "enabled": true,
+    "background": {
+      "style": "midnight",
+      "color": null,
+      "opacity": 0.74
+    },
+    "text": {
+      "title": "#FFF0D6",
+      "subtitle": null,
+      "body": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "mission-header.json": {
+    "enabled": true,
+    "background": {
+      "style": "midnight",
+      "color": null,
+      "opacity": 0.35
+    },
+    "text": {
+      "body": "#FFF0D6",
+      "font": null,
+      "outline": false
+    }
+  },
+  "secondary-interaction-prompt.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": false
+    },
+    "text": {
+      "font": null,
+      "outline": false
+    }
+  },
+  "tutorial-prompt.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": false
+    },
+    "text": {
+      "font": null,
+      "outline": false
+    }
+  },
+  "quest-tracker.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": false
+    },
+    "text": {
+      "title": null,
+      "state": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "dialogue-box.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": false
+    },
+    "accent": true,
+    "text": {
+      "name": null,
+      "body": null,
+      "hint": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "cutscene-text.json": {
+    "enabled": true,
+    "text": {
+      "kicker": "#FFF0D6",
+      "title": "#FFFFFF",
+      "font": "system-ui, sans-serif",
+      "outline": false
+    }
+  },
+  "skip-prompt.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": 0,
+      "blur": false
+    },
+    "text": {
+      "body": null,
+      "font": "system-ui, sans-serif",
+      "outline": false
+    }
+  },
+  "speedometer.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": false
+    },
+    "text": {
+      "body": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "altitude-indicator.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": false
+    },
+    "text": {
+      "body": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "how-to-fly.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": false
+    },
+    "text": {
+      "title": null,
+      "body": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "position-tracker.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": false
+    },
+    "text": {
+      "rank": null,
+      "entrants": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "currency.json": {
+    "enabled": true,
+    "coinIcon": true,
+    "starIcon": true,
+    "text": {
+      "coins": null,
+      "stars": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "central-notification.json": {
+    "enabled": true,
+    "text": {
+      "title": null,
+      "body": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "race-countdown.json": {
+    "enabled": true,
+    "text": {
+      "title": null,
+      "body": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "race-finish.json": {
+    "enabled": true,
+    "text": {
+      "title": null,
+      "body": null,
+      "font": "system-ui, sans-serif",
+      "outline": false
+    }
+  },
+  "close-call.json": {
+    "enabled": true,
+    "text": {
+      "title": null,
+      "body": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "turbo-meter.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": false
+    },
+    "fill": null,
+    "text": {
+      "body": null,
+      "font": null,
+      "outline": false
+    }
+  },
+  "cutscene-caption.json": {
+    "enabled": true,
+    "offset": [
+      0,
+      0
+    ],
+    "background": {
+      "style": "glass",
+      "color": null,
+      "opacity": null,
+      "blur": false
+    },
+    "text": {
+      "body": "#FFFFFF",
+      "font": "system-ui, sans-serif",
+      "outline": false
+    }
+  }
+}
+==/SunnyConfig== */
+
 let hooks;
 let banner;
 let panel;

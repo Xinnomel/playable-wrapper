@@ -23,7 +23,7 @@ without building or releasing a new wrapper.*
 
 ### UI Customization
 
-Copy the `ui-customization` folder and `unity-hook-api.js` from
+Copy `ui-customization.js` and `unity-hook-api.js` from
 `resources/optional-mods/` into your personal mods folder. On the mod's
 first game load, the wrapper creates `config/ui-customization/` next to
 `mods/` and `shaderpacks/`. Edit the JSON for the UI element you want to
@@ -33,7 +33,11 @@ If you used Banner Layout, leave its folder in `mods/` for the first load.
 The wrapper imports its existing settings, fills in the remaining defaults,
 and loads UI Customization in its place.
 
-Other folder mods can opt in with a `"config": { "files": ["example.json"] }`
+A single-file mod can include a `/* ==SunnyConfig== ... ==/SunnyConfig== */`
+block containing a JSON object keyed by config filename. The wrapper seeds
+those files from the embedded values when the mod first loads.
+
+Folder mods can opt in with a `"config": { "files": ["example.json"] }`
 entry in `mod.json` and a matching `defaults/example.json`. The wrapper seeds
 `config/<mod-id>/` when that mod first loads, then reads the user's copies.
 The mod script receives parsed values in `modSettings.settings` and any

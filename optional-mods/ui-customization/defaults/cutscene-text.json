@@ -1,9 +1,0 @@
-{
-  "enabled": true,
-  "text": {
-    "kicker": "#FFF0D6",
-    "title": "#FFFFFF",
-    "font": "system-ui, sans-serif",
-    "outline": false
-  }
-}

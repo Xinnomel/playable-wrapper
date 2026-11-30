@@ -18,6 +18,8 @@ const ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
 //   // ==/SunnyMod==
 const HEADER_RE = /\/\/\s*==SunnyMod==\s*\r?\n([\s\S]*?)\r?\n\s*\/\/\s*==\/SunnyMod==/;
 
+const CONFIG_RE = /\/\*\s*==SunnyConfig==\s*\r?\n([\s\S]*?)==\/SunnyConfig==\s*\*\//;
+
 const parseHeader = (text) => {
   const m = HEADER_RE.exec(text);
   if (!m) return null;
@@ -34,6 +36,18 @@ const parseHeader = (text) => {
     } else if (key === 'dependencies') h.dependencies = val.split(',').map((x) => x.trim()).filter(Boolean);
     else if (key === 'apiVersion') h.apiVersion = Number(val);
     else h[key] = val;
+  }
+  const config = CONFIG_RE.exec(text);
+  if (config) {
+    try {
+      const defaults = JSON.parse(config[1]);
+      if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) {
+        throw new Error('expected an object keyed by JSON filename');
+      }
+      h.config = { files: Object.keys(defaults), defaults };
+    } catch (error) {
+      h.config = { files: [], error: 'Invalid embedded mod config: ' + error.message };
+    }
   }
   return h;
 };
@@ -187,7 +201,8 @@ function prepareModConfig(mod, files, configRoot, modsRoot) {
   if (fs.realpathSync(directory) !== directory) throw new Error('expected a local mod config directory');
   const initialized = path.join(directory, '.initialized');
   if (fs.existsSync(initialized)) return directory;
-  const defaults = path.join(fs.realpathSync(mod.folder), 'defaults');
+  const inline = mod.manifest.config.defaults;
+  const defaults = inline ? null : path.join(fs.realpathSync(mod.folder), 'defaults');
   const previous = mod.manifest.replaces;
   const legacy = modsRoot && typeof previous === 'string' && ID_RE.test(previous)
     ? path.join(fs.realpathSync(modsRoot), previous, 'settings') : null;
@@ -199,7 +214,9 @@ function prepareModConfig(mod, files, configRoot, modsRoot) {
       try { contents = readLocalSettingsFile(path.join(legacy, name)); }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
-    contents ??= readLocalSettingsFile(path.join(defaults, name));
+    contents ??= inline
+      ? JSON.stringify(inline[name], null, 2) + '\n'
+      : readLocalSettingsFile(path.join(defaults, name));
     try { fs.writeFileSync(destination, contents, { flag: 'wx' }); }
     catch (error) { if (error.code !== 'EEXIST') throw error; }
   }
@@ -212,6 +229,7 @@ function readModSettings(mod, { configRoot, modsRoot } = {}) {
   const settings = Object.create(null);
   const errors = [];
   const externalConfig = Array.isArray(mod.manifest.config?.files);
+  if (mod.manifest.config?.error) return { settings, errors: [mod.manifest.config.error] };
   const files = jsonSettingsFiles(externalConfig ? mod.manifest.config.files : mod.manifest.settings);
   if (!files.length) return { settings, errors };
   let directory;

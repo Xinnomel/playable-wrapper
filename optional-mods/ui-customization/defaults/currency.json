@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "coinIcon": true,
+  "starIcon": true,
+  "text": {
+    "coins": null,
+    "stars": null,
+    "font": null,
+    "outline": false
+  }
+}

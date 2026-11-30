@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "offset": [
+    0,
+    0
+  ],
+  "text": {
+    "body": "#FFFFFF",
+    "font": "system-ui, sans-serif",
+    "outline": false
+  }
+}

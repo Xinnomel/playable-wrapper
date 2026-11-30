@@ -21,6 +21,24 @@ Edit, replace, or remove files there, then restart the wrapper. Updates to the w
 leave your installed mods alone. You can share a mod update as a single `.js` file
 without building or releasing a new wrapper.*
 
+### UI Customization
+
+Copy the `ui-customization` folder and `unity-hook-api.js` from
+`resources/optional-mods/` into your personal mods folder. On the mod's
+first game load, the wrapper creates `config/ui-customization/` next to
+`mods/` and `shaderpacks/`. Edit the JSON for the UI element you want to
+change, then restart the game.
+
+If you used Banner Layout, leave its folder in `mods/` for the first load.
+The wrapper imports its existing settings, fills in the remaining defaults,
+and loads UI Customization in its place.
+
+Other folder mods can opt in with a `"config": { "files": ["example.json"] }`
+entry in `mod.json` and a matching `defaults/example.json`. The wrapper seeds
+`config/<mod-id>/` when that mod first loads, then reads the user's copies.
+The mod script receives parsed values in `modSettings.settings` and any
+read errors in `modSettings.errors`.
+
 ### Shaderpacks
 
 Copy `shader-loader.js` from the installed app’s `resources/optional-mods/`

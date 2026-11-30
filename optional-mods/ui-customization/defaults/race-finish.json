@@ -1,0 +1,9 @@
+{
+  "enabled": true,
+  "text": {
+    "title": null,
+    "body": null,
+    "font": "system-ui, sans-serif",
+    "outline": false
+  }
+}

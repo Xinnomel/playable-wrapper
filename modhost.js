@@ -46,7 +46,9 @@ const scanMods = (dirs, disabled = []) => {
     if (mod.enabled) {
       if (mod.badId) { mod.enabled = false; mod.reason = 'bad id'; }
       else if (mod.manifest.apiVersion !== API_VERSION) { mod.enabled = false; mod.reason = 'needs API version ' + mod.manifest.apiVersion; }
-      else if (disabled.includes(mod.id)) { mod.enabled = false; mod.reason = 'disabled'; }
+      else if (disabled.includes(mod.id) || disabled.includes(mod.manifest.replaces)) {
+        mod.enabled = false; mod.reason = 'disabled';
+      }
     }
     byId.set(mod.id, mod);
   };
@@ -88,6 +90,13 @@ const scanMods = (dirs, disabled = []) => {
       mod.code = text;
       if (!header) { mod.enabled = false; mod.reason = 'no // ==SunnyMod== header'; }
       finish(mod);
+    }
+  }
+  for (const mod of byId.values()) {
+    const legacy = byId.get(mod.manifest.replaces);
+    if (!mod.badId && mod.code && mod.manifest.apiVersion === API_VERSION && legacy && legacy !== mod) {
+      legacy.enabled = false;
+      legacy.reason = 'replaced by ' + mod.id;
     }
   }
   return [...byId.values()];
@@ -158,9 +167,79 @@ const expandFlags = (argvFlags, mods) => {
   return flags;
 };
 
-// The <script> that runs one mod, inside its own function scope
-const modScript = (mod) =>
-  '<script>SunnyMods.load(' + JSON.stringify(mod.id) + ',function(api){\n' +
-  mod.code.replace(/<\/script/gi, '<\\/script') + '\n});</script>';
+const jsonSettingsFiles = (files) => Array.isArray(files)
+  ? [...new Set(files.filter((file) => typeof file === 'string' && /^[a-z0-9-]+\.json$/.test(file)))]
+  : [];
+
+function readLocalSettingsFile(file) {
+  const stat = fs.statSync(file);
+  if (fs.realpathSync(file) !== file || !stat.isFile() || stat.size > 64 * 1024) {
+    throw new Error('expected a local JSON file up to 64 KiB');
+  }
+  return fs.readFileSync(file, 'utf8');
+}
+
+function prepareModConfig(mod, files, configRoot, modsRoot) {
+  if (!configRoot || !ID_RE.test(mod.id)) throw new Error('this wrapper does not provide a mod config directory');
+  fs.mkdirSync(configRoot, { recursive: true });
+  const directory = path.join(fs.realpathSync(configRoot), mod.id);
+  fs.mkdirSync(directory, { recursive: true });
+  if (fs.realpathSync(directory) !== directory) throw new Error('expected a local mod config directory');
+  const initialized = path.join(directory, '.initialized');
+  if (fs.existsSync(initialized)) return directory;
+  const defaults = path.join(fs.realpathSync(mod.folder), 'defaults');
+  const previous = mod.manifest.replaces;
+  const legacy = modsRoot && typeof previous === 'string' && ID_RE.test(previous)
+    ? path.join(fs.realpathSync(modsRoot), previous, 'settings') : null;
+  for (const name of files) {
+    const destination = path.join(directory, name);
+    if (fs.existsSync(destination)) continue;
+    let contents;
+    if (legacy) {
+      try { contents = readLocalSettingsFile(path.join(legacy, name)); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    contents ??= readLocalSettingsFile(path.join(defaults, name));
+    try { fs.writeFileSync(destination, contents, { flag: 'wx' }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
+  try { fs.writeFileSync(initialized, '', { flag: 'wx' }); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  return directory;
+}
+
+function readModSettings(mod, { configRoot, modsRoot } = {}) {
+  const settings = Object.create(null);
+  const errors = [];
+  const externalConfig = Array.isArray(mod.manifest.config?.files);
+  const files = jsonSettingsFiles(externalConfig ? mod.manifest.config.files : mod.manifest.settings);
+  if (!files.length) return { settings, errors };
+  let directory;
+  try {
+    directory = externalConfig
+      ? prepareModConfig(mod, files, configRoot, modsRoot)
+      : path.join(fs.realpathSync(mod.folder), 'settings');
+  } catch (error) {
+    return { settings, errors: [error.message] };
+  }
+  for (const name of files) {
+    try {
+      settings[name] = JSON.parse(readLocalSettingsFile(path.join(directory, name)));
+    } catch (error) {
+      errors.push(name + ' — ' + (error.code === 'ENOENT' ? 'file missing' : error.message));
+    }
+  }
+  return { settings, errors };
+}
+
+// Folder mod settings travel with that mod's script and are read on page load.
+function modScript(mod, paths) {
+  const settings = Array.isArray(mod.manifest.settings) || Array.isArray(mod.manifest.config?.files)
+    ? 'const modSettings = JSON.parse(' +
+      JSON.stringify(JSON.stringify(readModSettings(mod, paths))).replace(/</g, '\\u003c') + ');\n'
+    : '';
+  return '<script>SunnyMods.load(' + JSON.stringify(mod.id) + ',function(api){\n' +
+    settings + mod.code.replace(/<\/script/gi, '<\\/script') + '\n});</script>';
+}
 
 module.exports = { scanMods, installStarterMods, orderMods, expandFlags, modScript, parseHeader, API_VERSION };

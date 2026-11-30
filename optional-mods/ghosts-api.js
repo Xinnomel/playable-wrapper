@@ -1,323 +1,21 @@
 // ==SunnyMod==
 // @id           ghosts-api
 // @name         Ghosts API
-// @version      1.0.7
+// @version      1.1.0
 // @apiVersion   1
 // @description  Samples local actors and renders collision-free ghosts for other mods.
+// @dependencies unity-hook-api
 // ==/SunnyMod==
 
-const BUILD_HASH = '51565ebbc0fc821d0b0606f5a640587123fda7a5bd9cc8457add2db04c0c635f';
-const BUILD_LENGTH = 22394900;
-const CAMERA_RIG_UPDATE = 38703;
-const SET_WORLD_POSITION = 979;
-const SET_WORLD_ROTATION = 1109;
-const HOOKS = new Map([[38265, 'replayPlayer'], [CAMERA_RIG_UPDATE, 'replayCameraRig']]);
-const FIELDS = { current: 36, nearby: 76, parked: 80, traffic: 84, jackable: 88 };
-const GETTERS = {
-  sunsetGetSun: 54029,
-  cinematicSetPosition: SET_WORLD_POSITION, cinematicSetRotation: SET_WORLD_ROTATION,
-  replayTransform: 573, replayPosition: 641, replayRotation: 1099,
-  replayMainCamera: 2543, replayProject: 43205,
-  replaySharedMesh: 3604, replayVertices: 4532, replayTriangles: 13111,
-  replayLocalToWorld: 4017, replayWorldToLocal: 7620,
-  replayView: 5406, replayProjection: 5407,
-  replayBones: 7278, replayBindPoses: 9302, replayBoneWeights: 44317,
-  replayLinecast: 29394,
-};
+let hooks;
+api.events.emit('unity-hook-api:request', (service) => { hooks = service; });
+if (!hooks) throw new Error('Unity Hook API is unavailable.');
+
+const { fields: FIELDS, sampleTransform, heapPointer, validUnityObject, readIl2CppArray,
+  transformPoint, carIdentity, captureCar } = hooks;
 const MAX_BONES = 160;
-
-function readUint(bytes, cursor) {
-  let value = 0;
-  let shift = 0;
-  while (cursor.offset < bytes.length && shift <= 28) {
-    const byte = bytes[cursor.offset++];
-    value += (byte & 127) * 2 ** shift;
-    if (!(byte & 128)) return value;
-    shift += 7;
-  }
-  throw new Error('Invalid WASM integer.');
-}
-
-function encodeUint(value) {
-  const bytes = [];
-  do {
-    const chunk = value & 127;
-    value >>>= 7;
-    bytes.push(value ? chunk | 128 : chunk);
-  } while (value);
-  return Uint8Array.from(bytes);
-}
-
-function joinBytes(parts) {
-  const output = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    output.set(part, offset);
-    offset += part.length;
-  }
-  return output;
-}
-
-// Keep the follow rig's pose separate from the pose used to render freecam.
-function cameraOverrideCode(globals, beforeUpdate) {
-  const bytes = (...values) => Uint8Array.of(...values);
-  const get = (name) => joinBytes([bytes(0x23), encodeUint(globals.get(name))]);
-  const set = (name) => joinBytes([bytes(0x24), encodeUint(globals.get(name))]);
-  const call = (index) => joinBytes([bytes(0x10), encodeUint(index)]);
-  const pose = get('cinematicPose');
-  const transform = bytes(0x20, 16);
-  const constant = (value) => bytes(0x41, value);
-  const address = (offset) => offset ? joinBytes([pose, constant(offset), bytes(0x6a)]) : pose;
-  const restore = (offset, setter) => joinBytes([transform, address(offset), constant(0), call(setter)]);
-  const save = (offset, getter) => joinBytes([address(offset), transform, constant(0), call(getter)]);
-  const conditional = bytes(0x04, 0x40);
-  const end = bytes(0x0b);
-
-  return joinBytes([
-    pose, conditional,
-    // Local 16 is an existing i32 scratch local in this build.
-    bytes(0x20, 0, 0x28, 2, 20, 0x22, 16), conditional,
-    transform, bytes(0x28, 2, 8), conditional,
-    transform, constant(0), call(GETTERS.replayTransform), bytes(0x22, 16), conditional,
-    ...(beforeUpdate ? [
-      transform, get('cinematicStockTransform'), bytes(0x46), conditional,
-      restore(32, SET_WORLD_POSITION), restore(48, SET_WORLD_ROTATION), end,
-    ] : [
-      save(32, GETTERS.replayPosition), save(48, GETTERS.replayRotation),
-      transform, set('cinematicStockTransform'),
-      restore(0, SET_WORLD_POSITION), restore(16, SET_WORLD_ROTATION),
-      get('cinematicFrames'), constant(1), bytes(0x6a), set('cinematicFrames'),
-    ]),
-    end, end, end, end,
-    ...(beforeUpdate ? [constant(0), bytes(0x21, 16)] : []),
-  ]);
-}
-
-function instrument(bytes) {
-  const cursor = { offset: 8 };
-  const sections = [bytes.subarray(0, 8)];
-  const encoder = new TextEncoder();
-  const globals = new Map();
-  let imports;
-  while (cursor.offset < bytes.length) {
-    const id = bytes[cursor.offset++];
-    const size = readUint(bytes, cursor);
-    const body = bytes.subarray(cursor.offset, cursor.offset + size);
-    cursor.offset += size;
-    let payload = body;
-    if (id === 2) {
-      // This build imports functions only.
-      imports = readUint(body, { offset: 0 });
-    } else if (id === 6) {
-      const start = { offset: 0 };
-      const count = readUint(body, start);
-      for (const name of [...HOOKS.values(), 'cinematicPose', 'cinematicFrames', 'cinematicStockTransform']) {
-        globals.set(name, count + globals.size);
-      }
-      const mutableI32Zero = Uint8Array.of(0x7f, 1, 0x41, 0, 0x0b);
-      payload = joinBytes([
-        encodeUint(count + globals.size), body.subarray(start.offset),
-        ...Array.from(globals, () => mutableI32Zero),
-      ]);
-    } else if (id === 7) {
-      const start = { offset: 0 };
-      const count = readUint(body, start);
-      const additions = Object.entries(GETTERS).map(([name, index]) => [name, 0, index]);
-      for (const [name, index] of globals) additions.push([name, 3, index]);
-      const exports = additions.map(([name, kind, index]) => {
-        const label = encoder.encode(name);
-        return joinBytes([encodeUint(label.length), label, Uint8Array.of(kind), encodeUint(index)]);
-      });
-      payload = joinBytes([encodeUint(count + exports.length), body.subarray(start.offset), ...exports]);
-    } else if (id === 10) {
-      const start = { offset: 0 };
-      const count = readUint(body, start);
-      const replacements = [];
-      let last = 0;
-      for (let i = 0; i < count; i++) {
-        const entry = start.offset;
-        const length = readUint(body, start);
-        const end = start.offset + length;
-        const name = HOOKS.get(i + imports);
-        if (name) {
-          const locals = { offset: start.offset };
-          const groups = readUint(body, locals);
-          for (let group = 0; group < groups; group++) {
-            readUint(body, locals);
-            locals.offset++;
-          }
-          // Save the existing 'this' argument in a dedicated global.
-          const hook = joinBytes([Uint8Array.of(0x20, 0, 0x24), encodeUint(globals.get(name))]);
-          const isCamera = i + imports === CAMERA_RIG_UPDATE;
-          const head = isCamera ? cameraOverrideCode(globals, true) : new Uint8Array();
-          const tail = isCamera ? cameraOverrideCode(globals, false) : new Uint8Array();
-          replacements.push(body.subarray(last, entry), encodeUint(length + hook.length + head.length + tail.length),
-            body.subarray(start.offset, locals.offset), hook, head, body.subarray(locals.offset, end - 1),
-            tail, body.subarray(end - 1, end));
-          last = end;
-        }
-        start.offset = end;
-      }
-      payload = joinBytes([...replacements, body.subarray(last)]);
-    }
-    sections.push(Uint8Array.of(id), encodeUint(payload.length), payload);
-  }
-  return joinBytes(sections);
-}
-
-const nativeInstantiate = WebAssembly.instantiate;
-const nativeStreaming = WebAssembly.instantiateStreaming;
-const nativeCompile = WebAssembly.compile;
-const nativeCompileStreaming = WebAssembly.compileStreaming;
-const NativeInstance = WebAssembly.Instance;
-const NativeModule = WebAssembly.Module;
-const moduleSources = new WeakMap();
 let replay;
-let probeStatus = 'Waiting for the game to load.';
-
-function byteView(source) {
-  if (ArrayBuffer.isView(source)) return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
-  if (source instanceof ArrayBuffer) return new Uint8Array(source);
-  return null;
-}
-
-function looksLikeWasm(bytes) {
-  return bytes?.[0] === 0 && bytes[1] === 97 && bytes[2] === 115 && bytes[3] === 109;
-}
-
-async function prepareWasm(bytes, identified = false) {
-  if (!looksLikeWasm(bytes)) return null;
-  if (bytes.byteLength !== BUILD_LENGTH) {
-    if (identified && !replay) probeStatus = 'Unsupported game WASM size (' + bytes.byteLength + ' bytes).';
-    return null;
-  }
-  const hash = await crypto.subtle.digest('SHA-256', bytes);
-  const hex = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
-  if (hex !== BUILD_HASH) {
-    if (!replay) probeStatus = 'This game build is unsupported by Ghosts API.';
-    return null;
-  }
-  return instrument(bytes);
-}
-
-function attachInstance(result) {
-  const exports = (result.instance || result).exports;
-  if (exports?.replayPlayer && exports.replayCameraRig && exports.replayTransform) {
-    replay = exports;
-    probeStatus = 'Ghosts API is ready.';
-  }
-  return result;
-}
-
-function reportAttachError(err) {
-  if (!replay) probeStatus = 'Ghosts API could not attach. See the console.';
-  api.log(err);
-}
-
-async function instantiateBytes(source, imports, identified = false) {
-  try {
-    const patched = await prepareWasm(byteView(source), identified);
-    if (patched) return attachInstance(await nativeInstantiate.call(WebAssembly, patched, imports));
-  } catch (err) {
-    reportAttachError(err);
-  }
-  return nativeInstantiate.call(WebAssembly, source, imports);
-}
-
-WebAssembly.instantiate = async function (source, imports) {
-  const bytes = byteView(source);
-  if (bytes?.byteLength === BUILD_LENGTH) return instantiateBytes(source, imports);
-
-  // Instantiation with a compiled Module returns an Instance directly.
-  const original = source instanceof NativeModule && moduleSources.get(source);
-  if (original) {
-    const result = await instantiateBytes(original, imports);
-    return result.instance;
-  }
-  return attachInstance(await nativeInstantiate.call(this, source, imports));
-};
-
-if (nativeCompile) {
-  WebAssembly.compile = async function (source, ...options) {
-    const bytes = byteView(source);
-    if (bytes?.byteLength === BUILD_LENGTH) {
-      try {
-        const patched = await prepareWasm(bytes);
-        if (patched) return await nativeCompile.call(this, patched, ...options);
-      } catch (err) {
-        reportAttachError(err);
-      }
-    }
-    return nativeCompile.call(this, source, ...options);
-  };
-}
-
-// These also cover Unity/browser paths that compile first and instantiate later.
-WebAssembly.Module = new Proxy(NativeModule, {
-  construct(target, args, newTarget) {
-    const module = Reflect.construct(target, args, newTarget);
-    const bytes = byteView(args[0]);
-    if (bytes?.byteLength === BUILD_LENGTH) moduleSources.set(module, bytes.slice());
-    return module;
-  },
-});
-WebAssembly.Instance = new Proxy(NativeInstance, {
-  construct(target, args, newTarget) {
-    return attachInstance(Reflect.construct(target, args, newTarget));
-  },
-});
-
-async function inspectStream(source) {
-  const response = await source;
-  const named = /\/SunnyBay-Playgama\.wasm(?:\.unityweb)?(?:[?#]|$)/i.test(response.url);
-  const anonymous = !response.url || response.url.startsWith('blob:');
-  const binType = /^application\/wasm(?:;|$)/i.test(response.headers.get('Content-Type') || '');
-  if (!response.ok || !(named || anonymous || binType)) return { response, bytes: null, named };
-  // Inspect a clone. The original response stays usable for Unity's normal fallback.
-  const bytes = new Uint8Array(await response.clone().arrayBuffer());
-  return { response, bytes, named };
-}
-
-if (nativeStreaming) {
-  WebAssembly.instantiateStreaming = async function (source, imports) {
-    const response = await source;
-    try {
-      const { bytes, named } = await inspectStream(response);
-      const patched = bytes && await prepareWasm(bytes, named);
-      if (patched) return attachInstance(await nativeInstantiate.call(WebAssembly, patched, imports));
-    } catch (err) {
-      reportAttachError(err);
-    }
-    return attachInstance(await nativeStreaming.call(this, response, imports));
-  };
-}
-
-if (nativeCompileStreaming) {
-  WebAssembly.compileStreaming = async function (source, ...options) {
-    const response = await source;
-    try {
-      const { bytes, named } = await inspectStream(response);
-      const patched = bytes && await prepareWasm(bytes, named);
-      if (patched) return await nativeCompile.call(WebAssembly, patched, ...options);
-    } catch (err) {
-      reportAttachError(err);
-    }
-    return nativeCompileStreaming.call(this, response, ...options);
-  };
-}
-
-function sampleTransform(pointer, scratch) {
-  const memory = new Uint32Array(replay.Vi.buffer);
-  if (!pointer || pointer % 4 || pointer + 12 > memory.byteLength || !memory[(pointer + 8) / 4]) return null;
-  const transform = replay.replayTransform(pointer, 0);
-  if (!transform) return null;
-  replay.replayPosition(scratch, transform, 0);
-  const position = Array.from(new Float32Array(replay.Vi.buffer, scratch, 3));
-  replay.replayRotation(scratch, transform, 0);
-  const rotation = Array.from(new Float32Array(replay.Vi.buffer, scratch, 4));
-  return [...position, ...rotation].every(Number.isFinite) ? { position, rotation } : null;
-}
-
+hooks.onAttached((exports) => { replay = exports; });
 
 function createSampler() {
   const capture = { scratch: 0 };
@@ -513,7 +211,7 @@ function createGhost({
   playerRig = null, legacyModel = null, solidVehicleFallback = false,
   playerLabel = null, playerColor = null, carColor = null,
 } = {}) {
-  if (!replay) throw new Error(probeStatus);
+  if (!replay) throw new Error(hooks.status());
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Could not create the replay overlay.');
@@ -587,16 +285,6 @@ function selectPlaybackModel(ghost, id) {
   }
 }
 
-function carIdentity(vehicle, parked = false) {
-  if (!validUnityObject(vehicle)) return null;
-  const pointer = heapPointer(vehicle, parked ? 40 : 20);
-  const length = pointer && heapPointer(pointer, 8);
-  if (!length || length > 128 || pointer % 4 || pointer + 12 + length * 2 > replay.Vi.buffer.byteLength) return null;
-  const chars = new Uint16Array(replay.Vi.buffer, pointer + 12, length);
-  const name = String.fromCharCode(...chars).trim();
-  return name ? { id: name.toLowerCase(), name } : null;
-}
-
 function rememberCar(vehicle, manual = false) {
   const identity = carIdentity(vehicle);
   if (!identity) {
@@ -629,69 +317,6 @@ setInterval(() => {
     rememberCar(heapPointer(player, offset));
   }
 }, 500);
-
-function heapPointer(base, offset) {
-  const heap = new Uint32Array(replay.Vi.buffer);
-  return heap[(base + offset) / 4] || 0;
-}
-
-function validUnityObject(pointer) {
-  return pointer > 0 && pointer % 4 === 0 && Boolean(heapPointer(pointer, 8));
-}
-
-function readIl2CppArray(pointer, Type, width, limit) {
-  if (!pointer || pointer % 4) throw new Error('The car mesh did not expose readable data.');
-  const length = heapPointer(pointer, 12);
-  if (!length || length > limit || pointer + 16 + length * width * Type.BYTES_PER_ELEMENT > replay.Vi.buffer.byteLength) {
-    throw new Error('The car mesh has an unsupported array layout.');
-  }
-  return new Type(replay.Vi.buffer, pointer + 16, length * width).slice();
-}
-
-function transformPoint(matrix, x, y, z) {
-  return [
-    matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12],
-    matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13],
-    matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14],
-  ];
-}
-
-function captureCar(vehicle) {
-  const visual = heapPointer(vehicle, 28);
-  const renderer = visual && heapPointer(visual, 20);
-  if (!validUnityObject(renderer)) throw new Error('This vehicle did not expose a skinned car model.');
-
-  const mesh = replay.replaySharedMesh(renderer, 0);
-  if (!validUnityObject(mesh)) throw new Error('Could not find the car’s shared mesh.');
-  const vertices = readIl2CppArray(replay.replayVertices(mesh, 0), Float32Array, 3, 100_000);
-  const triangles = readIl2CppArray(replay.replayTriangles(mesh, 0), Uint32Array, 1, 600_000);
-  if (!vertices.every(Number.isFinite) || triangles.length % 3 ||
-      !triangles.every((i) => i < vertices.length / 3)) {
-    throw new Error('The car mesh failed geometry validation.');
-  }
-
-  const root = replay.replayTransform(vehicle, 0);
-  const meshTransform = replay.replayTransform(renderer, 0);
-  if (!validUnityObject(root) || !validUnityObject(meshTransform)) throw new Error('Car transforms are unavailable.');
-  const scratch = replay.ij(128);
-  if (!scratch) throw new Error('Could not allocate car transform space.');
-  try {
-    replay.replayLocalToWorld(scratch, meshTransform, 0);
-    replay.replayWorldToLocal(scratch + 64, root, 0);
-    const rendererToWorld = new Float32Array(replay.Vi.buffer, scratch, 16);
-    const worldToVehicle = new Float32Array(replay.Vi.buffer, scratch + 64, 16);
-    for (let i = 0; i < vertices.length; i += 3) {
-      const world = transformPoint(rendererToWorld, vertices[i], vertices[i + 1], vertices[i + 2]);
-      vertices.set(transformPoint(worldToVehicle, ...world), i);
-    }
-  } finally {
-    replay.jj(scratch);
-  }
-  if (!vertices.every((n) => Number.isFinite(n) && Math.abs(n) < 50)) {
-    throw new Error('The car mesh is not in the expected vehicle coordinates.');
-  }
-  return { vertices, triangles };
-}
 
 function compileShader(gl, type, source) {
   const shader = gl.createShader(type);
@@ -986,108 +611,22 @@ function importLegacy({ models, walls }) {
   api.storage.set('legacy-replay-imported', true);
 }
 
-function createCameraOverride() {
-  if (!replay?.cinematicPose || !replay?.cinematicFrames) throw new Error(probeStatus);
-  if (replay.cinematicPose.value) throw new Error('The camera override is already in use.');
-  const rig = replay.replayCameraRig.value >>> 0;
-  const camera = rig && heapPointer(rig, 20);
-  if (!camera) throw new Error('Wait for the gameplay camera.');
-  const scratch = replay.ij(64);
-  if (!scratch) throw new Error('Could not allocate camera pose.');
-  let initial;
-  try {
-    initial = sampleTransform(camera, scratch);
-    if (!initial) throw new Error('Could not read the gameplay camera.');
-  } catch (err) {
-    replay.jj(scratch);
-    throw err;
-  }
-  let disposed = false;
-  const initialFrames = replay.cinematicFrames.value;
-  return {
-    initial,
-    write(position, rotation) {
-      if (disposed) return;
-      new Float32Array(replay.Vi.buffer, scratch, 8).set([...position, 0, ...rotation]);
-      replay.cinematicPose.value = scratch;
-    },
-    frames: () => (replay.cinematicFrames.value - initialFrames) >>> 0,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      try {
-        if (replay.cinematicPose.value !== scratch) return;
-        replay.cinematicPose.value = 0;
-        const stock = replay.cinematicStockTransform.value >>> 0;
-        replay.cinematicStockTransform.value = 0;
-        const rig = replay.replayCameraRig.value >>> 0;
-        const camera = rig && heapPointer(rig, 20);
-        if (stock && validUnityObject(camera) && replay.replayTransform(camera, 0) === stock &&
-            validUnityObject(stock)) {
-          replay.cinematicSetPosition(stock, scratch + 32, 0);
-          replay.cinematicSetRotation(stock, scratch + 48, 0);
-        }
-      } finally {
-        replay.jj(scratch);
-      }
-    },
-  };
-}
-
-function createSunOverride() {
-  if (!replay?.sunsetGetSun) throw new Error('Native sun access is unavailable.');
-  const light = replay.sunsetGetSun(0) >>> 0;
-  if (!validUnityObject(light)) throw new Error('Unity has no assigned Sun light in this scene.');
-  const transform = replay.replayTransform(light, 0) >>> 0;
-  if (!validUnityObject(transform)) throw new Error('The Sun light has no live transform.');
-  const scratch = replay.ij(32);
-  if (!scratch) throw new Error('Could not allocate a light rotation.');
-  try {
-    replay.replayRotation(scratch, transform, 0);
-  } catch (err) {
-    replay.jj(scratch);
-    throw err;
-  }
-  let disposed = false;
-  const isLive = () => validUnityObject(light) && validUnityObject(transform) &&
-    replay.sunsetGetSun(0) >>> 0 === light;
-  return {
-    write(rotation) {
-      if (disposed || !isLive()) throw new Error('The scene Sun light changed.');
-      new Float32Array(replay.Vi.buffer, scratch + 16, 4).set(rotation);
-      replay.cinematicSetRotation(transform, scratch + 16, 0);
-    },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      try {
-        if (isLive()) replay.cinematicSetRotation(transform, scratch, 0);
-      } finally {
-        replay.jj(scratch);
-      }
-    },
-  };
-}
-
 const ghosts = Object.freeze({
   version: 1,
-  build: BUILD_HASH,
+  build: hooks.build,
   maxBones: MAX_BONES,
-  status: () => {
-    if (!replay && window.unityInstance && probeStatus === 'Waiting for the game to load.') {
-      return 'Unity loaded before Ghosts API attached. Restart and check the installed Ghosts API.';
-    }
-    return probeStatus;
-  },
+  status: hooks.status,
   isAttached: () => Boolean(replay),
   hasPlayer: () => Boolean(replay?.replayPlayer.value),
   createSampler,
-  createCameraOverride,
-  createSunOverride,
+  // Compatibility for installed Cinematic, Sunset and spoiler versions.
+  createCameraOverride: hooks.createCameraOverride,
+  createSunOverride: hooks.createSunOverride,
+  createVehicleAttachment: hooks.createVehicleAttachment,
   createGhost,
   models: () => [...carModels.values()].map(({ id, name }) => ({ id, name })),
   captureCurrentCar() {
-    if (!replay) throw new Error(probeStatus);
+    if (!replay) throw new Error(hooks.status());
     const player = replay.replayPlayer.value >>> 0;
     const id = rememberCar(player && heapPointer(player, FIELDS.current), true);
     return { id, name: carModels.get(id).name };

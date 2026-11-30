@@ -1,0 +1,17 @@
+{
+  "enabled": true,
+  "offset": [
+    0,
+    0
+  ],
+  "background": {
+    "style": "glass",
+    "color": null,
+    "opacity": null,
+    "blur": false
+  },
+  "text": {
+    "font": null,
+    "outline": false
+  }
+}

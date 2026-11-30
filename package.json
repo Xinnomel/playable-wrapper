@@ -62,7 +62,11 @@
           "replay.js",
           "multiplayer.js",
           "shader-loader.js",
-          "cinematic.js"
+          "cinematic.js",
+          "unity-hook-api.js",
+          "ui-customization/main.js",
+          "ui-customization/mod.json",
+          "ui-customization/defaults/*.json"
         ]
       }
     ]

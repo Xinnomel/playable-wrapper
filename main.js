@@ -157,7 +157,8 @@ app.whenReady().then(async () => {
         mods: allMods.map((m) => ({ id: m.id, name: m.name, version: m.version, enabled: m.enabled, reason: m.reason })),
       };
       const tag = `<script>window.__SEED__=${forHtml(pendingSeed)};window.__SUNNY=${forHtml(data)};</script>` +
-        `<script>${SHIM}</script><script>${LOADER}</script>` + modOrder.map(modScript).join('');
+        `<script>${SHIM}</script><script>${LOADER}</script>` +
+        modOrder.map((mod) => modScript(mod, { configRoot: userFile('config'), modsRoot: modsDir })).join('');
       html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + tag) : tag + html;
       body = Buffer.from(html, 'utf8');
     }
@@ -445,7 +446,11 @@ app.whenReady().then(async () => {
     if (!fromGame(e) || !m || typeof m.id !== 'string') return;
     const cfg = readJson(userFile('mods-config.json'), {});
     const off = new Set(Array.isArray(cfg.disabled) ? cfg.disabled : []);
-    if (m.enabled) off.delete(m.id); else off.add(m.id);
+    if (m.enabled) {
+      off.delete(m.id);
+      const legacy = allMods.find((mod) => mod.id === m.id)?.manifest.replaces;
+      if (typeof legacy === 'string') off.delete(legacy);
+    } else off.add(m.id);
     writeJson(userFile('mods-config.json'), { disabled: [...off] });
   });
 

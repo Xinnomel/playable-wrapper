@@ -247,7 +247,66 @@ function readModSettings(mod, { configRoot, modsRoot } = {}) {
       errors.push(name + ' — ' + (error.code === 'ENOENT' ? 'file missing' : error.message));
     }
   }
-  return { settings, errors };
+  const bundles = jsonSettingsFiles([mod.manifest.configBundles]);
+  if (!bundles.length) return { settings, errors };
+  try {
+    return { settings, errors, bundles: readConfigBundles(directory, bundles[0], errors) };
+  } catch (error) {
+    errors.push(error.message);
+    return { settings, errors, bundles: [] };
+  }
+}
+
+function readConfigBundles(directory, manifestName, errors) {
+  const bundles = [];
+  const textExtensions = new Set(['.obj', '.mtl']);
+  const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif']);
+  let bytes = 0;
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const root = path.join(directory, entry.name);
+    let bundleBytes = 0;
+    const assets = Object.create(null);
+    function readAssets(folder, depth) {
+      if (depth > 8) throw new Error('asset folders cannot be nested more than eight levels');
+      for (const child of fs.readdirSync(folder, { withFileTypes: true })) {
+        if (child.name.startsWith('.')) continue;
+        const filename = path.join(folder, child.name);
+        if (child.isDirectory()) {
+          readAssets(filename, depth + 1);
+          continue;
+        }
+        const extension = path.extname(child.name).toLowerCase();
+        if (!child.isFile() || (!textExtensions.has(extension) && !imageExtensions.has(extension))) continue;
+        const stat = fs.lstatSync(filename);
+        if (!stat.isFile() || fs.realpathSync(filename) !== filename) continue;
+        bundleBytes += stat.size;
+        if (bundleBytes > 32 * 1024 * 1024 || bytes + bundleBytes > 64 * 1024 * 1024) {
+          throw new Error('asset size exceeds 32 MiB per folder or 64 MiB total');
+        }
+        const key = path.relative(root, filename).split(path.sep).join('/');
+        assets[key] = fs.readFileSync(filename, textExtensions.has(extension) ? 'utf8' : 'base64');
+      }
+    }
+    try {
+      if (fs.realpathSync(root) !== root) continue;
+      const configs = fs.readdirSync(root, { withFileTypes: true })
+        .filter((file) => file.isFile() && !file.name.startsWith('.') && /\.json$/i.test(file.name))
+        .map((file) => file.name);
+      const configName = configs.includes(manifestName) ? manifestName : configs[0];
+      if (!configName) throw new Error('Add a JSON file with the car settings.');
+      if (configs.length > 1 && configName !== manifestName) {
+        throw new Error('Multiple JSON files found. Name the car settings ' + manifestName + '.');
+      }
+      const config = JSON.parse(readLocalSettingsFile(path.join(root, configName)));
+      readAssets(root, 0);
+      bytes += bundleBytes;
+      bundles.push({ folder: entry.name, config, assets });
+    } catch (error) {
+      errors.push(entry.name + ' — ' + (error.code === 'ENOENT' ? manifestName + ' missing' : error.message));
+    }
+  }
+  return bundles;
 }
 
 // Folder mod settings travel with that mod's script and are read on page load.

@@ -21,6 +21,22 @@ Edit, replace, or remove files there, then restart the wrapper. Updates to the w
 leave your installed mods alone. You can share a mod update as a single `.js` file
 without building or releasing a new wrapper.*
 
+### OBJ to Car and Commands+
+
+Copy `obj-to-car.js`, `commands-plus.js`, and `unity-hook-api.js` from
+`resources/optional-mods/` into your personal mods folder. OBJ to Car
+requires wrapper 1.1.5 for per-car asset folders.
+
+Launch once to create `config/obj-to-car/template.json`. Create a subfolder
+for each car and put its OBJ, MTL, textures, and settings JSON there. Copy the
+template as a starting point. If the subfolder contains several JSON files,
+name the settings file `car.json`. Use paths relative to that car's folder.
+
+Reload the game and run `/objcar` to check your cars or `/spawn <id>` to spawn
+one. Set `"traffic": true` to include that model in the random selection for
+new ambient traffic. Wheel meshes can spin and steer when their OBJ group
+or object names are listed in the settings.
+
 ### UI Customization
 
 Copy `ui-customization.js` and `unity-hook-api.js` from

@@ -122,12 +122,12 @@ flag enables speedrun mode. Ghosts API currently supports one Sunny Bay build.
 
 Install `ghosts-api.js` and `multiplayer.js` from `optional-mods/` into your
 personal mods folder and restart with `--multiplayer` or `--commands`.
-Both players need the same supported game build.
+All players need the same supported game build. For rooms with up to four players, everyone needs Multiplayer 1.2.0 or newer.
 
 1. One player enters `/mp host`. The room code is copied to their clipboard
    in the updated wrapper.
-2. The other enters `/mp join <code>`. Once both are connected, their ghosts
-   appear as they move through the city. Use `/mp status` to see the code
+2. Each friend enters `/mp join <code>`. Their ghosts appear as they move
+   through the city. Use `/mp status` to see the code
    again, or `/mp leave` to disconnect. Paste commands or codes with
    Cmd+V on macOS or Ctrl+V on Windows in the updated wrapper.
 
@@ -145,22 +145,22 @@ address, use `/mp server default` to switch back.
 
 Each player connects to the same relay. The relay forwards live pose samples
 and keeps the room only while someone is connected. Your wrapper renders the
-other racer locally. Ghosts API learns exact models from cars you drive or
+other racers locally. Ghosts API learns exact models from cars you drive or
 pass nearby. A car whose model isn't available locally uses a solid placeholder.
 Saves, replay files, and game assets stay on each computer.
 Ordinary rooms let you move around together with your normal saves.
 
-For a speedrun race, both players need the updated wrapper, Multiplayer,
-Ghosts API, and Speedrun mods. One player runs `/room host speedrun`; the
-other runs `/room join <code>`. Both players stay in the lobby until one
-presses **F4** to propose a start and the other presses **F4** to agree.
-`/room begin` also works. Then both wrappers open fresh temporary saves.
-Start the game if prompted and wait for **Both racers are ready. Go!** Your timer starts on your
-first gameplay input. The top-right table shows both racers' current
-mission and latest cumulative split. Their live ghost stays visible.
+For a speedrun race, all players need the updated wrapper, Multiplayer,
+Ghosts API, and Speedrun mods. One player runs `/room host speedrun` and
+the others run `/room join <code>`. A room can start with two to four racers.
+Everyone in the lobby presses **F4** to agree to a start. `/room begin` also
+works. The wrapper opens a fresh temporary save for each racer. Start the
+game if prompted and wait for **All racers are ready. Go!** Your timer starts
+on your first gameplay input. The top-right table shows each racer's current
+mission and latest cumulative split.
 
-Press **F9** to request a restart. When the other player presses **F9**,
-both temporary saves reset and the room code stays the same. Use
+Press **F9** to request a restart. When everyone agrees, the temporary saves
+reset and the room code stays the same. Use
 `/room leave` to return to your original session.
 
 To run the relay locally from the repo, use `npm --prefix relay ci` and

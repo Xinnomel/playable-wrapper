@@ -24,7 +24,12 @@ function createRelay({ tls } = {}) {
   }
 
   function updateRoom(room) {
-    for (const player of room.players) send(player, { type: 'presence', players: room.players.size });
+    for (const player of room.players) {
+      send(player, {
+        type: 'presence', players: room.players.size, phase: room.phase,
+        peers: [...room.players].filter((peer) => peer !== player).map((peer) => peer.peerId),
+      });
+    }
   }
 
   function broadcast(room, packet) {
@@ -47,6 +52,7 @@ function createRelay({ tls } = {}) {
     }
     const handshakeLimit = setTimeout(() => socket.close(1008, 'Room request timed out'), 10_000);
     let room;
+    socket.peerId = randomBytes(8).toString('hex');
     let alive = true;
     let windowStarted = Date.now();
     let messages = 0;
@@ -82,7 +88,7 @@ function createRelay({ tls } = {}) {
           do { key = randomBytes(8).toString('hex').toUpperCase(); } while (rooms.has(key));
           const mode = packet.mode === 'speedrun' ? 'speedrun' : 'free';
           if (mode === 'speedrun' && (packet.race !== true || packet.lobby !== true)) return reject('Update the multiplayer mod to host a speedrun room.');
-          room = { key, build: packet.build, mode, players: new Set(), round: 0,
+          room = { key, build: packet.build, mode, capacity: packet.maxPlayers === 4 ? 4 : 2, players: new Set(), round: 0,
             ready: new Set(), votes: new Set(), profiles: new Map(), phase: 'waiting' };
           rooms.set(key, room);
         } else if (packet.type === 'join' && typeof packet.code === 'string' && CODE_PATTERN.test(packet.code)) {
@@ -92,8 +98,13 @@ function createRelay({ tls } = {}) {
             room = null;
             return reject('Install the updated wrapper and Speedrun mod to join this race.');
           }
-          if (room.players.size >= 2 || room.build !== packet.build) {
-            const reason = room.players.size >= 2 ? 'This room already has two racers.' : 'The racers need the same game build.';
+          if (room.players.size >= room.capacity || room.build !== packet.build ||
+              (room.capacity === 4 && packet.maxPlayers !== 4) ||
+              (room.mode === 'speedrun' && room.phase !== 'waiting')) {
+            const reason = room.build !== packet.build ? 'The racers need the same game build.'
+              : room.players.size >= room.capacity ? 'This room is full.'
+                : room.mode === 'speedrun' && room.phase !== 'waiting' ? 'Wait for the next race lobby to join.'
+                  : 'Update the multiplayer mod to join this four-player room.';
             room = null;
             return reject(reason);
           }
@@ -102,16 +113,17 @@ function createRelay({ tls } = {}) {
         }
         clearTimeout(handshakeLimit);
         room.players.add(socket);
+        room.votes.clear();
         room.profiles.set(socket, sanitizeAppearance(packet.appearance));
         send(socket, {
-          type: 'room', code: room.key, build: room.build, chat: true, profiles: true, mode: room.mode,
+          type: 'room', code: room.key, build: room.build, chat: true, profiles: true, mode: room.mode, capacity: room.capacity,
           ...(room.mode === 'speedrun' && { lobby: true, round: room.round }),
         });
         updateRoom(room);
         for (const peer of room.players) {
           if (peer !== socket) {
-            send(peer, { type: 'profile', appearance: room.profiles.get(socket) });
-            send(socket, { type: 'profile', appearance: room.profiles.get(peer) });
+            send(peer, { type: 'profile', peerId: socket.peerId, appearance: room.profiles.get(socket) });
+            send(socket, { type: 'profile', peerId: peer.peerId, appearance: room.profiles.get(peer) });
           }
         }
         return;
@@ -120,39 +132,39 @@ function createRelay({ tls } = {}) {
       if (packet.type === 'profile') {
         const appearance = sanitizeAppearance(packet.appearance);
         room.profiles.set(socket, appearance);
-        for (const peer of room.players) if (peer !== socket) send(peer, { type: 'profile', appearance });
+        for (const peer of room.players) if (peer !== socket) send(peer, { type: 'profile', peerId: socket.peerId, appearance });
         return;
       }
 
       if (['race-begin', 'race-ready', 'race-vote', 'race-split'].includes(packet.type)) {
-        if (room.mode !== 'speedrun' || room.players.size !== 2 || packet.round !== room.round) return;
+        if (room.mode !== 'speedrun' || room.players.size < 2 || packet.round !== room.round) return;
         if (packet.type === 'race-begin' && room.phase === 'waiting') {
           room.votes.add(socket);
-          if (room.votes.size === 2) resetRace(room);
+          if (room.votes.size === room.players.size) resetRace(room);
           else for (const racer of room.players) {
-            send(racer, { type: 'race-begin', round: room.round, own: racer === socket });
+            send(racer, { type: 'race-begin', round: room.round, own: room.votes.has(racer), votes: room.votes.size });
           }
         }
         if (packet.type === 'race-ready' && room.phase === 'loading') {
           const before = room.ready.size;
           room.ready.add(socket);
           if (room.ready.size !== before) broadcast(room, { type: 'race-loading', round: room.round, ready: room.ready.size });
-          if (room.ready.size === 2) {
+          if (room.ready.size === room.players.size) {
             room.phase = 'running';
             broadcast(room, { type: 'race-go', round: room.round });
           }
         }
         if (packet.type === 'race-vote' && room.phase === 'running') {
           room.votes.add(socket);
-          if (room.votes.size === 2) resetRace(room);
+          if (room.votes.size === room.players.size) resetRace(room);
           else {
-            for (const racer of room.players) send(racer, { type: 'race-vote', round: room.round, own: racer === socket });
+            for (const racer of room.players) send(racer, { type: 'race-vote', round: room.round, own: room.votes.has(racer), votes: room.votes.size });
           }
         }
         if (packet.type === 'race-split' && room.phase === 'running') {
           const split = sanitizeRaceSplit(packet);
           if (split) for (const racer of room.players) {
-            if (racer !== socket) send(racer, { type: 'race-split', round: room.round, ...split });
+            if (racer !== socket) send(racer, { type: 'race-split', round: room.round, peerId: socket.peerId, ...split });
           }
         }
         return;
@@ -160,8 +172,8 @@ function createRelay({ tls } = {}) {
 
       if (packet.type === 'chat') {
         const text = sanitizeChat(packet.text);
-        if (!text || room.players.size !== 2) {
-          send(socket, { type: 'chat-error', message: 'Chat needs two racers and a message up to 280 characters.' });
+        if (!text || room.players.size < 2) {
+          send(socket, { type: 'chat-error', message: 'Chat needs at least two racers and a message up to 280 characters.' });
           return;
         }
         const now = Date.now();
@@ -180,7 +192,7 @@ function createRelay({ tls } = {}) {
       const sample = sanitizeFrame(packet.frame, packet.playerRig);
       if (!sample) return reject('Invalid ghost pose.');
       for (const peer of room.players) {
-        if (peer !== socket) send(peer, { type: 'pose', ...sample, appearance: sanitizeAppearance(packet.appearance) });
+        if (peer !== socket) send(peer, { type: 'pose', peerId: socket.peerId, ...sample, appearance: sanitizeAppearance(packet.appearance) });
       }
     });
 

@@ -1,9 +1,9 @@
 // ==SunnyMod==
 // @id           multiplayer
 // @name         Multiplayer ghosts
-// @version      1.1.4
+// @version      1.2.0
 // @apiVersion   1
-// @description  Share a collision-free ghost with one racer in a private relay room.
+// @description  Share collision-free ghosts in private rooms for up to four racers.
 // @dependencies ghosts-api
 // @flag         --multiplayer: --commands
 // ==/SunnyMod==
@@ -13,6 +13,8 @@ api.events.emit('ghosts-api:request', (service) => { ghosts = service; });
 if (ghosts?.version !== 1) throw new Error('Multiplayer requires Ghosts API version 1.');
 
 const VERSION = 1;
+const MAX_PLAYERS = 4;
+const PEER_ID = /^[a-f0-9]{16}$/;
 const DEFAULT_RELAY = 'wss://sunny-bay-ghost-relay.onrender.com/ghosts';
 const MAX_MESSAGE = 15_000;
 const SAMPLE_MS = 100;
@@ -76,7 +78,7 @@ function disconnect(message, kind = 'ok') {
   clearTimeout(state.timeout);
   clearInterval(state.interval);
   cancelAnimationFrame(state.animation);
-  resetPeer(state);
+  for (const peer of state.peers.values()) resetPeer(peer);
   state.sampler?.dispose();
   if (state.socket.readyState < WebSocket.CLOSING) state.socket.close();
   if (message) api.ui.message(message, kind);
@@ -92,8 +94,19 @@ function validPose(value) {
     Math.abs(Math.hypot(...value.rotation) - 1) <= 0.05;
 }
 
-function acceptPose(state, { frame, playerRig, appearance: peerAppearance }) {
-  if (state.players !== 2) return;
+function peerFor(state, packet) {
+  const id = packet.peerId ?? 'legacy';
+  if (id === 'legacy' ? state.capacity > 2 : !PEER_ID.test(id)) return null;
+  if (state.roster && !state.roster.has(id)) return null;
+  if (!state.peers.has(id)) {
+    if (state.peers.size >= state.capacity - 1) return null;
+    state.peers.set(id, { samples: [], split: FIRST_MISSION });
+  }
+  return state.peers.get(id);
+}
+
+function acceptPose(state, peer, { frame, playerRig, appearance: peerAppearance }) {
+  if (state.players < 2) return;
   if (!validPose(frame?.player) || typeof frame.inVehicle !== 'boolean') {
     state.rejected++;
     return;
@@ -109,7 +122,7 @@ function acceptPose(state, { frame, playerRig, appearance: peerAppearance }) {
     if (Number.isInteger(playerRig?.count) && playerRig.count >= 1 && playerRig.count <= ghosts.maxBones &&
         typeof playerRig.signature === 'string' && /^[a-f0-9]{1,8}$/.test(playerRig.signature) &&
         typeof bones === 'string' && bones.length === playerRig.count * 64 && /^[a-z0-9+/]+$/i.test(bones)) {
-      state.peerRig = playerRig;
+      peer.peerRig = playerRig;
     } else {
       delete frame.playerBones;
     }
@@ -117,25 +130,24 @@ function acceptPose(state, { frame, playerRig, appearance: peerAppearance }) {
   state.received++;
 
   const now = performance.now();
-  const previous = state.samples.at(-1);
+  const previous = peer.samples.at(-1);
   const at = previous ? Math.max(now, previous.at + 1) : now;
-  const rig = state.peerRig;
-  const profile = readAppearance(peerAppearance ?? state.peerAppearance);
-  state.samples.push({
+  const rig = peer.peerRig;
+  const profile = readAppearance(peerAppearance ?? peer.peerAppearance);
+  peer.samples.push({
     at, frame, rig, rigKey: rig ? rig.count + ':' + rig.signature : '',
     profile, appearanceKey: JSON.stringify(profile),
   });
-  if (state.samples.length > 32) state.samples.shift();
+  if (peer.samples.length > 32) peer.samples.shift();
 }
 
-function drawPeer(state, timestamp) {
+function drawPeer(state, peer, timestamp) {
   if (room !== state) return;
-  state.animation = requestAnimationFrame((next) => drawPeer(state, next));
-  const { samples } = state;
+  const { samples } = peer;
   if (!samples.length || !ghosts.hasPlayer()) return;
   if (timestamp - samples.at(-1).at > STALE_MS) {
-    resetPeer(state);
-    state.view = 'peer poses timed out';
+    resetPeer(peer);
+    peer.view = 'peer poses timed out';
     return;
   }
   const target = timestamp - PLAYBACK_DELAY;
@@ -143,31 +155,37 @@ function drawPeer(state, timestamp) {
   while (samples.length > 1 && samples[1].at <= target) samples.shift();
   const [before, after] = samples;
   try {
-    if (!state.ghost || before.rigKey !== state.ghostRig || before.appearanceKey !== state.ghostAppearance) {
-      state.ghost?.dispose();
-      state.ghost = ghosts.createGhost({
+    if (!peer.ghost || before.rigKey !== peer.ghostRig || before.appearanceKey !== peer.ghostAppearance) {
+      peer.ghost?.dispose();
+      peer.ghost = ghosts.createGhost({
         playerRig: before.rig, solidVehicleFallback: true,
         playerLabel: before.profile.username || 'Racer',
         playerColor: before.profile.playerColor, carColor: before.profile.carColor,
       });
-      state.ghostRig = before.rigKey;
-      state.ghostAppearance = before.appearanceKey;
+      peer.ghostRig = before.rigKey;
+      peer.ghostAppearance = before.appearanceKey;
     }
     const next = after?.rigKey === before.rigKey ? after : null;
     const fraction = next ? Math.min(1, (target - before.at) / (next.at - before.at)) : 0;
-    state.view = state.ghost.draw(before.frame, next?.frame, fraction, timestamp) ?? 'drawing';
+    peer.view = peer.ghost.draw(before.frame, next?.frame, fraction, timestamp) ?? 'drawing';
     state.drawn++;
   } catch (err) {
-    resetPeer(state);
-    state.view = 'draw error';
+    resetPeer(peer);
+    peer.view = 'draw error';
     api.log(err);
     api.ui.message('Could not draw the other racer’s ghost.', 'error');
   }
 }
 
+function drawPeers(state, timestamp) {
+  if (room !== state) return;
+  state.animation = requestAnimationFrame((next) => drawPeers(state, next));
+  for (const peer of state.peers.values()) drawPeer(state, peer, timestamp);
+}
+
 function sendPose(state) {
   if (state.mode === 'speedrun' && state.phase === 'loading') {
-    if (state.players === 2) {
+    if (state.players >= 2) {
       const now = performance.now();
       if (ghosts.hasPlayer() && now - (state.lastReady ?? -Infinity) >= 1000) {
         state.lastReady = now;
@@ -180,7 +198,7 @@ function sendPose(state) {
     }
     return;
   }
-  if (state.players !== 2 || !ghosts.hasPlayer() || state.socket.readyState !== WebSocket.OPEN ||
+  if (state.players < 2 || !ghosts.hasPlayer() || state.socket.readyState !== WebSocket.OPEN ||
       state.socket.bufferedAmount > MAX_MESSAGE * 4) return;
   try {
     state.sampler ||= ghosts.createSampler();
@@ -215,7 +233,7 @@ async function copyHostedCode(state) {
 }
 
 function chatUnavailable() {
-  if (!room?.code || room.players !== 2 || room.socket.readyState !== WebSocket.OPEN) {
+  if (!room?.code || room.players < 2 || room.socket.readyState !== WebSocket.OPEN) {
     return 'Join a room with another racer to chat.';
   }
   if (!room.chat) return 'This relay does not support chat yet.';
@@ -255,48 +273,68 @@ function routeMessage(state, data) {
       return;
     }
     state.code = packet.code;
+    state.capacity = packet.capacity === MAX_PLAYERS ? MAX_PLAYERS : 2;
     state.mode = packet.mode === 'speedrun' ? 'speedrun' : 'free';
     if (state.mode === 'speedrun') {
       state.phase = 'waiting';
       state.round = Number.isSafeInteger(packet.round) ? packet.round : 0;
       state.localSplit = FIRST_MISSION;
-      state.peerSplit = FIRST_MISSION;
+      for (const peer of state.peers.values()) peer.split = FIRST_MISSION;
       api.race?.setReset(requestRestart);
       updateRaceTable(state);
     }
     state.chat = packet.chat === true;
     state.profileSupport = packet.profiles === true;
     state.interval = setInterval(() => sendPose(state), SAMPLE_MS);
-    state.animation = requestAnimationFrame((time) => drawPeer(state, time));
-    api.ui.message('Private room ' + state.code + ' · Share this code with your friend.', 'ok');
+    state.animation = requestAnimationFrame((time) => drawPeers(state, time));
+    api.ui.message('Private room ' + state.code + ' · Share this code with your friends.', 'ok');
     if (state.hosting) void copyHostedCode(state);
-  } else if (state.code && packet.type === 'presence' && [1, 2].includes(packet.players)) {
-    if (state.players === packet.players) return;
+  } else if (state.code && packet.type === 'presence' &&
+      Number.isInteger(packet.players) && packet.players >= 1 && packet.players <= state.capacity) {
+    const previous = state.players;
     state.players = packet.players;
-    if (state.players === 1) {
-      resetPeer(state);
-      state.peerAppearance = null;
-      state.peerName = null;
-      if (state.mode === 'speedrun') {
+    if (Array.isArray(packet.peers) && packet.peers.length === state.players - 1 &&
+        packet.peers.every((id) => typeof id === 'string' && PEER_ID.test(id))) {
+      state.roster = new Set(packet.peers);
+      for (const [id, peer] of state.peers) {
+        if (state.roster.has(id)) continue;
+        resetPeer(peer);
+        state.peers.delete(id);
+      }
+      for (const id of state.roster) peerFor(state, { peerId: id });
+    } else if (state.players === 1) {
+      for (const peer of state.peers.values()) resetPeer(peer);
+      state.peers.clear();
+    }
+    if (state.mode === 'speedrun') {
+      if (state.players === 1 || packet.phase === 'waiting') {
         state.phase = 'waiting';
         state.voteText = null;
-        state.peerSplit = FIRST_MISSION;
         state.localSplit = FIRST_MISSION;
+        for (const peer of state.peers.values()) peer.split = FIRST_MISSION;
         api.session.set('multiplayer-race-ready', false);
       }
+      updateRaceTable(state);
     }
-    if (state.players === 2) sendProfile(state);
-    if (state.mode === 'speedrun') updateRaceTable(state);
-    api.ui.message('Room ' + state.code + (state.players === 2 ? ' · Both racers connected.' : ' · Waiting for a racer.'), 'ok');
+    if (state.players >= 2 && state.players !== previous) sendProfile(state);
+    if (state.players !== previous) {
+      api.ui.message('Room ' + state.code + ' · ' + state.players + '/' + state.capacity + ' racers connected.', 'ok');
+    }
   } else if (state.code && packet.type === 'profile') {
-    state.peerAppearance = readAppearance(packet.appearance);
-    state.peerName = state.peerAppearance.username;
+    const peer = peerFor(state, packet);
+    if (!peer) return;
+    peer.peerAppearance = readAppearance(packet.appearance);
     if (state.mode === 'speedrun') updateRaceTable(state);
   } else if (state.code && packet.type === 'pose') {
-    acceptPose(state, packet);
+    const peer = peerFor(state, packet);
+    if (!peer) return;
+    acceptPose(state, peer, packet);
     if (state.mode === 'speedrun') {
-      const peerName = readAppearance(packet.appearance ?? state.peerAppearance).username || 'Racer';
-      if (state.peerName !== peerName) { state.peerName = peerName; updateRaceTable(state); }
+      const profile = readAppearance(packet.appearance ?? peer.peerAppearance);
+      if (profile.username !== peer.peerAppearance?.username) {
+        peer.peerAppearance = profile;
+        updateRaceTable(state);
+      }
     }
   } else if (state.code && state.mode === 'speedrun' && typeof packet.type === 'string' && packet.type.startsWith('race-')) {
     racePacket(state, packet);
@@ -318,7 +356,7 @@ function routeMessage(state, data) {
 
 function roomState(socket, hosting, requestedMode) {
   return {
-    socket, hosting, requestedMode, players: 0, samples: [],
+    socket, hosting, requestedMode, players: 0, capacity: 2, peers: new Map(),
     sent: 0, received: 0, rejected: 0, drawn: 0, skipped: 0,
   };
 }
@@ -336,7 +374,7 @@ function connect(type, code, mode = 'free') {
   if (mode === 'speedrun' && !api.race) return { error: 'Speedrun rooms require the updated wrapper.' };
   try {
     const address = relayAddress(endpoint);
-    const hello = { type, version: VERSION, build: ghosts.build, code, mode, lobby: true, appearance };
+    const hello = { type, version: VERSION, build: ghosts.build, code, mode, lobby: true, maxPlayers: MAX_PLAYERS, appearance };
     const socket = api.race ? persistentSocket() : new WebSocket(address);
     const state = roomState(socket, type === 'host', mode);
     room = state;
@@ -392,7 +430,7 @@ function updateRaceTable(state) {
       th.scope = 'col'; th.textContent = title; head.appendChild(th);
     }
     const body = table.createTBody();
-    state.cells = Array.from({ length: 2 }, () => {
+    state.cells = Array.from({ length: MAX_PLAYERS }, () => {
       const row = body.insertRow();
       return Array.from({ length: 3 }, () => row.insertCell());
     });
@@ -402,25 +440,26 @@ function updateRaceTable(state) {
     state.status = status;
   }
   state.status.textContent = state.phase === 'running' ? (state.voteText || 'Speedrun room · Round ' + state.round)
-    : state.phase === 'loading' ? (ghosts.hasPlayer() ? 'Waiting for racers (' + (state.readyCount ?? 0) + '/2 ready)…'
+    : state.phase === 'loading' ? (ghosts.hasPlayer() ? 'Waiting for racers (' + (state.readyCount ?? 0) + '/' + state.players + ' ready)…'
       : 'Start your game when prompted · ' + ghosts.status())
-      : state.players === 2 ? state.voteText || 'Both racers joined · press F4 to begin' : 'Waiting for another racer…';
-  const entries = [
-    [appearance.username || 'You', state.localSplit],
-    [state.players === 2 ? state.peerName || 'Racer' : '—', state.players === 2 ? state.peerSplit : null],
-  ];
-  entries.forEach(([name, split], i) => {
-    const [racer, mission, time] = state.cells[i];
-    racer.textContent = name;
-    racer.style.color = (i === 0 ? appearance.playerColor : state.peerAppearance?.playerColor) || '#fff';
+      : state.players >= 2 ? state.voteText || state.players + ' racers joined · press F4 to begin' : 'Waiting for another racer…';
+  const entries = [[appearance, state.localSplit],
+    ...Array.from(state.peers.values(), (peer) => [peer.peerAppearance, peer.split])];
+  state.cells.forEach(([racer, mission, time], index) => {
+    const entry = entries[index];
+    racer.parentElement.hidden = !entry;
+    if (!entry) return;
+    const [profile, split] = entry;
+    racer.textContent = profile?.username || (index === 0 ? 'You' : 'Racer');
+    racer.style.color = profile?.playerColor || '#fff';
     mission.textContent = split?.mission ?? '—';
     time.textContent = formatSplit(split?.splitMs);
   });
 }
 
 function requestBegin() {
-  if (room?.mode !== 'speedrun' || room.players !== 2 || room.phase !== 'waiting') {
-    return { error: 'Both racers must be in the pre-game lobby to propose a start.' };
+  if (room?.mode !== 'speedrun' || room.players < 2 || room.phase !== 'waiting') {
+    return { error: 'At least two racers must be in the pre-game lobby to propose a start.' };
   }
   room.socket.send(JSON.stringify({ type: 'race-begin', round: room.round }));
 }
@@ -436,8 +475,8 @@ window.addEventListener('keydown', (event) => {
 
 function requestRestart(e) {
   if (e.repeat) return;
-  if (room?.mode !== 'speedrun' || room.players !== 2 || room.phase !== 'running') {
-    api.ui.message('Both racers must be playing before you can request a restart.', 'error');
+  if (room?.mode !== 'speedrun' || room.players < 2 || room.phase !== 'running') {
+    api.ui.message('At least two racers must be playing before you can request a restart.', 'error');
     return;
   }
   room.socket.send(JSON.stringify({ type: 'race-vote', round: room.round }));
@@ -446,7 +485,7 @@ function requestRestart(e) {
 function racePacket(state, packet) {
   if (!Number.isSafeInteger(packet.round) || packet.round < 0) return;
   if (packet.type === 'race-begin' && packet.round === state.round && state.phase === 'waiting') {
-    state.voteText = packet.own ? 'Start proposed · waiting for the other racer'
+    state.voteText = packet.own ? 'Start proposed · waiting for the other racers'
       : 'Start proposed · press F4 to agree';
   } else if (packet.type === 'race-reset' && (!state.round || packet.round > state.round)) {
     state.round = packet.round;
@@ -455,22 +494,24 @@ function racePacket(state, packet) {
     state.readyCount = 0;
     state.voteText = null;
     state.localSplit = FIRST_MISSION;
-    state.peerSplit = FIRST_MISSION;
+    for (const peer of state.peers.values()) peer.split = FIRST_MISSION;
     api.session.set('multiplayer-race-ready', false);
-    resetPeer(state);
-  } else if (packet.type === 'race-loading' && packet.round === state.round && [0, 1, 2].includes(packet.ready)) {
+    for (const peer of state.peers.values()) resetPeer(peer);
+  } else if (packet.type === 'race-loading' && packet.round === state.round && Number.isInteger(packet.ready) && packet.ready >= 0 && packet.ready <= state.players) {
     state.readyCount = packet.ready;
   } else if (packet.type === 'race-go' && packet.round === state.round) {
     state.phase = 'running';
     api.session.set('multiplayer-race-ready', true);
-    api.ui.message('Both racers are ready. Go!', 'ok');
+    api.ui.message('All racers are ready. Go!', 'ok');
   } else if (packet.type === 'race-vote' && packet.round === state.round) {
-    state.voteText = packet.own ? 'Restart requested · waiting for the other racer'
+    state.voteText = packet.own ? 'Restart requested · waiting for the other racers'
       : 'Restart requested · press F9 to agree';
   } else if (packet.type === 'race-split' && packet.round === state.round &&
       typeof packet.mission === 'string' && packet.mission.length <= 48 &&
       (packet.splitMs === null || Number.isFinite(packet.splitMs))) {
-    state.peerSplit = { mission: packet.mission, splitMs: packet.splitMs, finished: packet.finished === true };
+    const peer = peerFor(state, packet);
+    if (!peer) return;
+    peer.split = { mission: packet.mission, splitMs: packet.splitMs, finished: packet.finished === true };
   }
   updateRaceTable(state);
 }
@@ -519,18 +560,19 @@ function multiplayerCommand(args) {
   }
   if ((!action || action === 'status') && args.length <= 1) {
     if (!room) return 'Relay: ' + endpoint;
-    return room.code ? 'Room ' + room.code + ' · ' + room.players + '/2 racers · ' + endpoint : 'Connecting to ' + endpoint;
+    return room.code ? 'Room ' + room.code + ' · ' + room.players + '/' + room.capacity + ' racers · ' + endpoint : 'Connecting to ' + endpoint;
   }
   if (action === 'debug' && args.length === 1) {
     const local = ghosts.hasPlayer() ? 'player ready' : ghosts.status();
     if (!room?.code) return 'No room · ' + local;
-    const remote = room.samples.at(-1)?.frame.player.position;
+    const peer = room.peers.values().next().value;
+    const remote = peer?.samples.at(-1)?.frame.player.position;
     const distance = room.localPosition && remote
       ? ' · ' + Math.round(Math.hypot(...remote.map((value, i) => value - room.localPosition[i]))) + ' units apart'
       : '';
     const errors = room.rejected || room.skipped ? ' · rejected ' + room.rejected + ', skipped ' + room.skipped : '';
     return 'Sent ' + room.sent + ' · received ' + room.received + ' · drawn ' + room.drawn +
-      ' · ' + local + ' · ' + (room.view || 'waiting for visible pose') + distance + errors;
+      ' · ' + local + ' · ' + (peer?.view || 'waiting for visible pose') + distance + errors;
   }
   if (action === 'server' && args.length <= 2) {
     if (!value) return 'Relay: ' + endpoint;

@@ -17,7 +17,7 @@ function createMultiplayerConnection({ forward, reset, leave, Socket = WebSocket
     if (active) throw new Error('Leave your current room first.');
     if (!['host', 'join'].includes(hello?.type)) throw new Error('Invalid room request.');
     const socket = new Socket(relayURL(endpoint));
-    const state = { socket, room: null, presence: null, phase: null, round: 0, profile: null, loading: null };
+    const state = { socket, room: null, presence: null, phase: null, round: 0, profiles: new Map(), loading: null };
     active = state;
     socket.addEventListener('open', () => {
       if (active === state) socket.send(JSON.stringify({ ...hello, race: supportsRace }));
@@ -33,9 +33,17 @@ function createMultiplayerConnection({ forward, reset, leave, Socket = WebSocket
       }
       if (packet.type === 'presence') {
         state.presence = packet;
-        if (packet.players === 1) state.profile = null;
+        if (packet.players === 1) state.profiles.clear();
+        else if (Array.isArray(packet.peers)) {
+          for (const id of state.profiles.keys()) {
+            if (!packet.peers.includes(id)) state.profiles.delete(id);
+          }
+        }
       }
-      if (packet.type === 'profile') state.profile = packet;
+      if (packet.type === 'profile' && state.profiles.size <= 3) {
+        const id = packet.peerId ?? 'legacy';
+        if (state.profiles.has(id) || state.profiles.size < 3) state.profiles.set(id, packet);
+      }
       if (state.room?.mode === 'speedrun' && (!hello.lobby || state.room.lobby === true)) {
         if (packet.type === 'race-reset' && Number.isSafeInteger(packet.round) && packet.round > state.round) {
           state.round = packet.round;
@@ -50,7 +58,7 @@ function createMultiplayerConnection({ forward, reset, leave, Socket = WebSocket
         }
         if (packet.type === 'race-loading' && packet.round === state.round) state.loading = packet;
         if (packet.type === 'race-go' && packet.round === state.round) state.phase = packet;
-        if (packet.type === 'presence' && packet.players === 1) {
+        if (packet.type === 'presence' && (packet.players === 1 || packet.phase === 'waiting')) {
           state.phase = null;
           state.loading = null;
         }
@@ -81,7 +89,7 @@ function createMultiplayerConnection({ forward, reset, leave, Socket = WebSocket
       const start = active.phase?.type === 'race-go' ? { type: 'race-reset', round: active.round } : null;
       const room = !active.phase && active.room.lobby ? { ...active.room, round: active.round } : active.room;
       const race = start ? [start, active.loading, active.phase] : [active.phase, active.loading];
-      return [room, active.presence, active.profile, ...race].filter(Boolean).map((packet) => JSON.stringify(packet));
+      return [room, active.presence, ...active.profiles.values(), ...race].filter(Boolean).map((packet) => JSON.stringify(packet));
     },
     send(data) {
       const socket = active?.socket;

@@ -226,8 +226,11 @@ Launch with `--coop` to use a separate in-memory game partition.
 Run `npm --prefix relay ci`. Set `RELAY_COOP_SAVE` to a checkpoint file in an
 existing directory and `RELAY_COOP_HOST_TOKEN` to a random secret of at least
 24 bytes, then run `npm --prefix relay start`. Use
-`ws://127.0.0.1:8765/ghosts` for two clients on one machine or a private
-server's `wss://…/ghosts` endpoint for remote players.
+`ws://127.0.0.1:8765/ghosts` for two clients on one machine or pass `--lan` to
+`node relay/server.js` to bind a private IPv4 address. Use the printed LAN
+address on both devices. If multiple addresses are listed, set `RELAY_HOST`
+to the host's Wi-Fi or Ethernet IPv4 address. For players on different
+networks use a private server's `wss://…/ghosts` endpoint.
 
 1. The host runs `/coop host <endpoint>` and enters the token. The guest runs
    `/coop join <endpoint> <room-code>`.

@@ -17,5 +17,5 @@ if not defined RELAY_COOP_HOST_TOKEN (
 )
 echo Enter this token when /coop host asks for it:
 echo %RELAY_COOP_HOST_TOKEN%
-node "%ROOT%relay\server.js"
+node "%ROOT%relay\server.js" %*
 pause

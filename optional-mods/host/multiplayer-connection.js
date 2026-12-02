@@ -1,9 +1,13 @@
 const MAX_PACKET = 15_000;
 
-function relayURL(value) {
+function relayURL(value, coop) {
   const url = new URL(value);
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if ((url.protocol !== 'wss:' && !(url.protocol === 'ws:' && local)) ||
+  const [first, second] = url.hostname.split('.').map(Number);
+  const privateIPv4 = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(url.hostname) &&
+    (first === 10 || (first === 192 && second === 168) || (first === 172 && second >= 16 && second <= 31));
+  const lan = coop && privateIPv4;
+  if ((url.protocol !== 'wss:' && !(url.protocol === 'ws:' && (local || lan))) ||
       url.username || url.password || url.search || url.hash || url.pathname !== '/ghosts') {
     throw new Error('Invalid multiplayer relay address.');
   }
@@ -16,7 +20,7 @@ function createMultiplayerConnection({ forward, reset, leave, Socket = WebSocket
   function connect(endpoint, hello, supportsRace) {
     if (active) throw new Error('Leave your current room first.');
     if (!['host', 'join'].includes(hello?.type)) throw new Error('Invalid room request.');
-    const socket = new Socket(relayURL(endpoint));
+    const socket = new Socket(relayURL(endpoint, hello.mode === 'coop'));
     const state = { socket, room: null, presence: null, phase: null, round: 0, profiles: new Map(), loading: null, coopState: null, checkpoint: null, vehicles: new Map() };
     active = state;
     socket.addEventListener('open', () => {

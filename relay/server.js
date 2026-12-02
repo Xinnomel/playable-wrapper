@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const { networkInterfaces } = require('node:os');
 const { randomBytes } = require('node:crypto');
 const { WebSocket, WebSocketServer } = require('ws');
 const { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance, sanitizeChat, sanitizeRaceSplit } = require('./protocol');
@@ -241,7 +242,18 @@ function createRelay({ tls, coopOptions } = {}) {
 }
 
 if (require.main === module) {
-  const host = process.env.RELAY_HOST || '127.0.0.1';
+  let host = process.env.RELAY_HOST || '127.0.0.1';
+  if (process.argv.includes('--lan')) {
+    const addresses = Object.values(networkInterfaces()).flat().filter((entry) =>
+      entry && !entry.internal && entry.family === 'IPv4' &&
+      /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)/.test(entry.address)
+    ).map((entry) => entry.address);
+    if (!process.env.RELAY_HOST && addresses.length !== 1) {
+      throw new Error('Set RELAY_HOST to this computer’s local IPv4 address. Candidates: ' + (addresses.join(', ') || 'none'));
+    }
+    host = process.env.RELAY_HOST || addresses[0];
+    if (!addresses.includes(host)) throw new Error('LAN hosting requires a local private IPv4 address.');
+  }
   const port = Number(process.env.RELAY_PORT || 8765);
   const cert = process.env.RELAY_TLS_CERT;
   const key = process.env.RELAY_TLS_KEY;
@@ -252,7 +264,9 @@ if (require.main === module) {
   const hostToken = process.env.RELAY_COOP_HOST_TOKEN;
   const coopOptions = file || hostToken ? { file, hostToken } : null;
   const { server, close } = createRelay({ tls, coopOptions });
-  server.listen(port, host, () => console.log('Ghost relay listening on ' + host + ':' + port + '/ghosts'));
+  server.listen(port, host, () => {
+    console.log('Relay address: ' + (tls ? 'wss://' : 'ws://') + host + ':' + port + '/ghosts');
+  });
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void close());
 }
 

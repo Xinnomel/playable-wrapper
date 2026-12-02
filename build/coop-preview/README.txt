@@ -11,7 +11,10 @@ and solo save are separate.
    If game setup opens, select the folder containing the game's index.html.
 3. The host runs /coop host ws://127.0.0.1:8765/ghosts and enters the token.
    The guest runs /coop join ws://127.0.0.1:8765/ghosts ROOMCODE.
-   For players on different computers, both use the same private WSS endpoint.
+   On the same network, run Start co-op server.bat --lan and use the
+   printed LAN address in both commands. If multiple addresses are listed,
+   set RELAY_HOST to the server's Wi-Fi or Ethernet IPv4 address.
+   On different networks, both players use the same private WSS endpoint.
    See the coop-jeep-test branch README for relay bind and TLS settings.
 4. Press E at a parked car or scooter to share it, or use /coop jeep as host.
    The host traffic stream includes guest-side collisions and visible drivers.

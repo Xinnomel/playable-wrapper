@@ -1,10 +1,10 @@
 // ==SunnyMod==
 // @id           coop-jeep
 // @name         Co-op Jeep Test
-// @version      0.1.1
+// @version      0.1.2
 // @apiVersion   1
 // @dependencies multiplayer, unity-hook-api
-// @description  Drive one shared Unity Jeep in an isolated private co-op session.
+// @description  Drive shared parked cars and a Jeep in an isolated private co-op session.
 // ==/SunnyMod==
 
 if (!api.flags.has('coop') || !api.race) return;
@@ -12,16 +12,16 @@ if (!api.flags.has('coop') || !api.race) return;
 let hooks;
 api.events.emit('unity-hook-api:request', (service) => { hooks = service; });
 
-let room, peerId, state, jeep;
-let partner, sampler, remotePlayer, renderedJeep, renderedPartner;
+let room, peerId;
+const vehicles = new Map();
+let partner, sampler, remotePlayer, renderedPartner;
 let lastFrameAt = 0;
 let lastPlayerAt = 0;
 let playerErrors = 0;
 let revision = 0;
 let waitingForCheckpoint = true;
-let claimPending = false;
+let claimPending = null;
 let lastPoseAt = 0;
-let errors = 0;
 const send = (type, fields = {}) => api.race.send(JSON.stringify({ type, ...fields }));
 
 function clearPartner() {
@@ -32,13 +32,13 @@ function clearPartner() {
 
 function clearRoom() {
   clearPartner();
-  sampler = renderedJeep = null;
-  jeep?.dispose();
-  room = peerId = state = jeep = null;
+  sampler = null;
+  for (const entry of vehicles.values()) entry.car?.dispose();
+  vehicles.clear();
+  room = peerId = null;
   revision = 0;
   waitingForCheckpoint = true;
-  claimPending = false;
-  errors = 0;
+  claimPending = null;
 }
 
 async function loadCheckpoint() {
@@ -72,6 +72,17 @@ function interpolatePose(from, target, amount) {
   };
 }
 
+function updateVehicleState(state) {
+  const entry = vehicles.get(state.id);
+  if (entry) {
+    const wasControlledLocally = entry.state.controller === peerId;
+    entry.state = state;
+    if (wasControlledLocally && state.controller !== peerId) entry.rendered = null;
+  } else {
+    vehicles.set(state.id, { state, car: null, rendered: null, errors: 0 });
+  }
+}
+
 function handlePacket(raw) {
   const packet = JSON.parse(raw);
   switch (packet.type) {
@@ -86,7 +97,7 @@ function handlePacket(raw) {
       break;
     case 'coop-state':
       peerId = packet.peerId;
-      state = packet.vehicles[0] ?? null;
+      for (const vehicle of packet.vehicles) updateVehicleState(vehicle);
       break;
     case 'presence':
       if (packet.players < 2) clearPartner();
@@ -108,13 +119,10 @@ function handlePacket(raw) {
       } else api.ui.message('Hosted checkpoint ' + revision + ' available. Use /coop load to reload it.', 'ok');
       break;
     case 'coop-vehicle':
-      state = packet.vehicle;
-      if (claimPending && state.controller === peerId && jeep) {
-        claimPending = false;
-        if (renderedJeep) jeep.move(state.pose);
-        renderedJeep = null;
-        jeep.setLocalPhysics(true);
-        if (!jeep.enter()) send('coop-vehicle-release', { id: state.id, pose: state.pose });
+      updateVehicleState(packet.vehicle);
+      if (packet.vehicle.controller === peerId &&
+          (claimPending === 'parked' || claimPending === packet.vehicle.id)) {
+        claimPending = packet.vehicle.id;
       }
       break;
     case 'connection-closed':
@@ -122,7 +130,7 @@ function handlePacket(raw) {
       break;
     case 'error':
     case 'coop-error':
-      claimPending = false;
+      claimPending = null;
       api.ui.message(packet.message, 'error');
       break;
   }
@@ -135,13 +143,22 @@ api.race.onPacket(receive);
 api.race.request('snapshot').then((result) => result?.packets?.forEach(receive));
 
 window.addEventListener('keydown', (event) => {
-  if (event.code !== 'KeyE' || !room || !jeep?.nearby() || api.ui.isCapturing()) return;
+  if (event.code !== 'KeyE' || !room || !peerId || api.ui.isCapturing() ||
+      hooks?.readGameUiState()?.state !== 'playing') return;
+  const shared = [...vehicles.values()].find((entry) => entry.car?.nearby());
+  const parked = !shared && hooks.nearbyCoopParked?.();
+  if (!shared && !parked) return;
   event.preventDefault();
   event.stopImmediatePropagation();
-  if (event.repeat || claimPending || !state) return;
-  if (state.controller) return api.ui.message('The shared Jeep is occupied.', 'error');
-  claimPending = true;
-  send('coop-vehicle-claim', { id: state.id });
+  if (event.repeat || claimPending !== null) return;
+  if (parked) {
+    claimPending = 'parked';
+    send('coop-parked-claim', parked);
+    return;
+  }
+  if (shared.state.controller) return api.ui.message('The shared car is occupied.', 'error');
+  claimPending = shared.state.id;
+  send('coop-vehicle-claim', { id: shared.state.id });
 }, true);
 
 function updatePlayer(now, blend) {
@@ -169,34 +186,54 @@ function update(now) {
   requestAnimationFrame(update);
   const elapsed = Math.min(100, now - lastFrameAt);
   lastFrameAt = now;
-  if (!room || !peerId || !hooks?.createCoopJeep || hooks.readGameUiState()?.state !== 'playing') return;
+  if (!room || !peerId || !hooks?.createCoopVehicle || hooks.readGameUiState()?.state !== 'playing') return;
   const blend = 1 - Math.exp(-elapsed / 60);
   updatePlayer(now, blend);
-  if (!state || errors >= 3) return;
-  try {
-    if (!jeep?.active()) {
-      jeep = hooks.createCoopJeep(state.pose);
-      renderedJeep = null;
+  for (const entry of vehicles.values()) {
+    if (entry.errors >= 3) continue;
+    const { state } = entry;
+    try {
+      if (!entry.car?.active()) {
+        entry.car = hooks.createCoopVehicle(state);
+        entry.rendered = state.pose;
+      }
+      const car = entry.car;
+      if (state.controller === peerId) {
+        if (claimPending === state.id) {
+          claimPending = null;
+          car.move(state.pose);
+          entry.rendered = null;
+          car.setLocalPhysics(true);
+          if (car.enter()) continue;
+        }
+        if (now - lastPoseAt < 100) continue;
+        lastPoseAt = now;
+        const pose = car.sample() ?? state.pose;
+        send(car.driving() ? 'coop-vehicle-pose' : 'coop-vehicle-release', { id: state.id, pose });
+      } else {
+        car.setLocalPhysics(false);
+        const far = !entry.rendered || entry.rendered.position.some((value, axis) => Math.abs(value - state.pose.position[axis]) > 0.001);
+        const rotationChanged = !entry.rendered || 1 - Math.abs(entry.rendered.rotation.reduce(
+          (dot, value, axis) => dot + value * state.pose.rotation[axis], 0)) > 0.00001;
+        if (entry.rendered !== state.pose) {
+          entry.rendered = far || rotationChanged ? interpolatePose(entry.rendered, state.pose, blend) : state.pose;
+          car.move(entry.rendered);
+        }
+      }
+      entry.errors = 0;
+    } catch (error) {
+      if (++entry.errors === 3) {
+        if (claimPending === state.id) claimPending = null;
+        if (state.controller === peerId) send('coop-vehicle-release', { id: state.id, pose: state.pose });
+        api.ui.message('Shared car unavailable: ' + error.message, 'error');
+      }
     }
-    if (state.controller === peerId) {
-      if (now - lastPoseAt < 100) return;
-      lastPoseAt = now;
-      const pose = jeep.sample() ?? state.pose;
-      send(jeep.driving() ? 'coop-vehicle-pose' : 'coop-vehicle-release', { id: state.id, pose });
-    } else {
-      jeep.setLocalPhysics(false);
-      renderedJeep = interpolatePose(renderedJeep, state.pose, blend);
-      jeep.move(renderedJeep);
-    }
-    errors = 0;
-  } catch (error) {
-    if (++errors === 3) api.ui.message('Shared Jeep unavailable: ' + error.message, 'error');
   }
 }
 requestAnimationFrame(update);
 
 function connect(type, endpoint, fields) {
-  if (!hooks?.createCoopPlayer) return { error: 'Install the updated co-op test Unity Hook API first.' };
+  if (!hooks?.nearbyCoopParked) return { error: 'Install the updated co-op test Unity Hook API first.' };
   return api.race.request('connect', {
     endpoint,
     hello: { type, mode: 'coop', version: 1, build: hooks.build, maxPlayers: 2, ...fields },
@@ -219,7 +256,7 @@ api.commands.register('coop', async ([action, endpoint, code]) => {
       return connect('join', endpoint, { code: code.toUpperCase() });
     case 'jeep':
       if (!room?.host) return { error: 'Only the host can spawn the shared Jeep.' };
-      if (state) return { error: 'This room already has a shared Jeep.' };
+      if ([...vehicles.values()].some(({ state }) => !state.origin)) return { error: 'This room already has a shared Jeep.' };
       send('coop-vehicle-spawn', { model: 'jeep', pose: hooks.coopJeepSpawnPose() });
       return 'Requested the shared Jeep.';
     case 'save': {
@@ -234,11 +271,11 @@ api.commands.register('coop', async ([action, endpoint, code]) => {
     }
     case 'load':
       if (!room) return { error: 'Join a co-op room first.' };
-      if (jeep?.driving()) return { error: 'Exit the Jeep before reloading the checkpoint.' };
+      if ([...vehicles.values()].some(({ car }) => car?.driving())) return { error: 'Exit the shared car before reloading the checkpoint.' };
       await loadCheckpoint();
       return;
     case 'leave':
-      if (jeep?.driving()) return { error: 'Exit the Jeep before leaving.' };
+      if ([...vehicles.values()].some(({ car }) => car?.driving())) return { error: 'Exit the shared car before leaving.' };
       await api.race.request('leave');
       clearRoom();
       return 'Left the co-op room.';

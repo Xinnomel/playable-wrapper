@@ -229,11 +229,14 @@ server's `wss://…/ghosts` endpoint for remote players.
 
 1. The host runs `/coop host <endpoint>` and enters the token. The guest runs
    `/coop join <endpoint> <room-code>`.
-2. The host runs `/coop jeep`. Either player can press **E** at the Jeep to
-   claim the driver's seat when it is free. Exit normally to release it.
+2. Either player can press **E** at an existing parked car to share it with
+   the room. Exit normally to release control, then the other player can
+   drive it. Rejoining the same room keeps the car's moved position. The
+   host can also use `/coop jeep` to create one shared Jeep.
 3. The host runs `/coop save` to publish a checkpoint. New joiners load the
    latest checkpoint automatically. Players in the room can run `/coop load`.
 
 Save checkpoints survive server restarts. Jeep position and driver ownership
-last for the room. The test synchronizes one native Jeep and the other player’s animated Unity
-character. Traffic and live mission events are outside this prototype.
+last for the room. The test synchronizes activated parked cars, a spawned Jeep, and the other
+player's animated Unity character. Moving traffic and live mission events
+are outside this prototype.

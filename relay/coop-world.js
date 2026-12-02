@@ -3,8 +3,7 @@ const path = require('node:path');
 const { randomUUID, timingSafeEqual } = require('node:crypto');
 const { MAX_MESSAGE_BYTES, pose } = require('./protocol');
 
-const VEHICLE_LIMIT = 1;
-const VEHICLE_MODELS = new Set(['jeep']);
+const VEHICLE_LIMIT = 12;
 const savePacket = (checkpoint) => ({ type: 'coop-save', ...checkpoint });
 
 function validSave(save) {
@@ -88,10 +87,34 @@ function createCoopWorld({ file, hostToken }) {
           case 'coop-vehicle-spawn': {
             if (player !== host) throw new Error('Only the room host can create shared vehicles.');
             const transform = pose(packet.pose);
-            if (vehicles.size >= VEHICLE_LIMIT || !VEHICLE_MODELS.has(packet.model) || !transform) {
+            if (vehicles.size >= VEHICLE_LIMIT || packet.model !== 'jeep' || !transform ||
+                [...vehicles.values()].some((car) => !car.origin)) {
               throw new Error('Invalid shared vehicle or room vehicle limit reached.');
             }
-            const created = { id: nextId++, model: packet.model, controller: null, pose: transform };
+            const created = { id: nextId++, style: 9, controller: null, pose: transform };
+            vehicles.set(created.id, created);
+            broadcast(vehiclePacket(created));
+            break;
+          }
+          case 'coop-parked-claim': {
+            const origin = pose(packet.origin);
+            const { style, color } = packet;
+            if (!origin || !Number.isInteger(style) || style < 0 || style > 9 ||
+                !Array.isArray(color) || color.length !== 4 ||
+                !color.every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
+              throw new Error('Invalid parked vehicle.');
+            }
+            if ([...vehicles.values()].some((car) => car.controller === player.peerId)) {
+              throw new Error('Release your current vehicle first.');
+            }
+            const original = [...vehicles.values()].find((car) => car.origin && car.style === style &&
+              Math.hypot(...car.origin.position.map((value, axis) => value - origin.position[axis])) < 0.4);
+            if (original) {
+              send(player, vehiclePacket(original));
+              throw new Error('This parked car is already shared. Use the shared car to claim it.');
+            }
+            if (vehicles.size >= VEHICLE_LIMIT) throw new Error('The room has reached its shared vehicle limit.');
+            const created = { id: nextId++, style, color, origin, pose: origin, controller: player.peerId };
             vehicles.set(created.id, created);
             broadcast(vehiclePacket(created));
             break;

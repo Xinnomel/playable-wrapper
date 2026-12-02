@@ -235,5 +235,5 @@ server's `wss://…/ghosts` endpoint for remote players.
    latest checkpoint automatically. Players in the room can run `/coop load`.
 
 Save checkpoints survive server restarts. Jeep position and driver ownership
-last for the room. The test synchronizes one native Jeep. Player characters,
-traffic, and live mission events are outside this prototype.
+last for the room. The test synchronizes one native Jeep and the other player’s animated Unity
+character. Traffic and live mission events are outside this prototype.

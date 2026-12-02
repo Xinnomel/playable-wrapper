@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           unity-hook-api
 // @name         Unity Hook API
-// @version      1.2.49
+// @version      1.2.50
 // @apiVersion   1
 // @description  Shared build-specific Unity hooks for camera, lighting, and meshes.
 // ==/SunnyMod==
@@ -70,7 +70,8 @@ const GETTERS = {
   spawnPedestrian: 19809, spawnTrafficCar: POPULATION_SPAWN_TRAFFIC, knockTrafficCar: 12148,
   setLocalPosition: 1668, setLocalRotation: 1147, quaternionEuler: 815,
   setRigidbodyPosition: 55062, setRigidbodyKinematic: 5392,
-  enterPlayerVehicle: 4366,
+  enterPlayerVehicle: 4366, setBodyInterpolation: 4658,
+  createCharacterRig: 3033, getLocalPosition: 2884, getLocalRotation: 4072,
   getRigidbodyMass: 10539, setRigidbodyMass: 4659,
   setBoxCenter: 2439, setBoxSize: 2438, getDriverHipHeight: 8895,
   newStringUtf8: 10672, gameObjectConstructor: 21783, gameObjectTransform: 725,
@@ -1416,20 +1417,26 @@ function spawnVehicle({ style, kind } = {}, placement = 0) {
   }
 }
 
-function withJeepScratch(callback) {
+function withCoopScratch(callback) {
   const scratch = replay.ij(48) >>> 0;
-  if (!scratch) throw new Error('Could not allocate Jeep state.');
+  if (!scratch) throw new Error('Could not allocate co-op transform data.');
   try { return callback(scratch); }
   finally { replay.jj(scratch); }
 }
 
 function coopJeepSpawnPose() {
   const manager = requireSpawnWorld();
-  return withJeepScratch((scratch) => {
+  return withCoopScratch((scratch) => {
     replay.getPlayerPosition(scratch, manager, 0);
     const point = new Float32Array(replay.Vi.buffer, scratch, 3);
     const origin = Array.from(point);
-    point[0] += 6;
+    const facing = sampleTransform(replay.replayPlayer.value >>> 0, scratch + 32)?.rotation;
+    if (facing) {
+      const [x, y, z, w] = facing;
+      const heading = Math.atan2(2 * (w * y + z * x), 1 - 2 * (x * x + y * y));
+      point[0] += Math.sin(heading) * 6;
+      point[2] += Math.cos(heading) * 6;
+    }
     const heading = sampleVehicleLane(manager, scratch);
     if (heading === null) throw new Error('Move closer to a road before spawning the Jeep.');
     const position = Array.from(new Float32Array(replay.Vi.buffer, scratch + 16, 3));
@@ -1443,7 +1450,7 @@ function coopJeepSpawnPose() {
 
 function createCoopJeep(pose) {
   requireSpawnWorld();
-  const car = withJeepScratch((scratch) => {
+  const car = withCoopScratch((scratch) => {
     new Float32Array(replay.Vi.buffer, scratch, 3).set(pose.position);
     new Float32Array(replay.Vi.buffer, scratch + 16, 4).set([0.2, 0.48, 0.8, 1]);
     const [x, y, z, w] = pose.rotation;
@@ -1460,17 +1467,17 @@ function createCoopJeep(pose) {
   let localPhysics;
   function setLocalPhysics(enabled) {
     if (!active() || localPhysics === enabled) return;
+    replay.setBodyInterpolation(body, enabled ? 1 : 0, 0);
     replay.setRigidbodyKinematic(body, enabled ? 0 : 1, 0);
     localPhysics = enabled;
   }
   function move(transform) {
     if (!active()) return;
-    withJeepScratch((scratch) => {
+    withCoopScratch((scratch) => {
       const root = replay.replayTransform(car, 0);
       if (!validUnityObject(root)) return;
       new Float32Array(replay.Vi.buffer, scratch, 3).set(transform.position);
       new Float32Array(replay.Vi.buffer, scratch + 16, 4).set(transform.rotation);
-      replay.setRigidbodyPosition(body, scratch, 0);
       replay.cinematicSetPosition(root, scratch, 0);
       replay.cinematicSetRotation(root, scratch + 16, 0);
     });
@@ -1483,7 +1490,7 @@ function createCoopJeep(pose) {
   move(pose);
   return {
     active, driving, nearby, move, setLocalPhysics,
-    sample: () => active() ? withJeepScratch((scratch) => sampleTransform(car, scratch)) : null,
+    sample: () => active() ? withCoopScratch((scratch) => sampleTransform(car, scratch)) : null,
     enter() {
       if (!nearby()) return false;
       replay.enterPlayerVehicle(player(), car, 0);
@@ -1495,6 +1502,92 @@ function createCoopJeep(pose) {
       else replay.destroyNativeObject(heapPointer(replay.getComponentGameObject(car, 0), 8), 0, 0);
     },
   };
+}
+
+const COOP_BONE_LIMIT = 160;
+function coopRigBones(rig) {
+  const renderer = heapPointer(rig, 36);
+  if (!validUnityObject(renderer) || !unityClassIs(renderer, 'SkinnedMeshRenderer')) {
+    throw new Error('The character has no compatible skin.');
+  }
+  return readIl2CppArray(replay.replayBones(renderer, 0), Uint32Array, 1, COOP_BONE_LIMIT);
+}
+
+function createCoopPlayerSampler() {
+  requireSpawnWorld();
+  const actor = replay.replayPlayer.value >>> 0;
+  const bones = coopRigBones(heapPointer(actor, 16));
+  const native = heapPointer(actor, 8);
+  const frames = new Float32Array(bones.length * 7);
+  return {
+    active: () => (replay.replayPlayer.value >>> 0) === actor && heapPointer(actor, 8) === native,
+    sample: () => withCoopScratch((scratch) => {
+      const pose = sampleTransform(actor, scratch);
+      if (!pose) return null;
+      for (let i = 0; i < bones.length; i++) {
+        const bone = bones[i];
+        if (!validUnityObject(bone)) return null;
+        replay.getLocalPosition(scratch, bone, 0);
+        frames.set(new Float32Array(replay.Vi.buffer, scratch, 3), i * 7);
+        replay.getLocalRotation(scratch, bone, 0);
+        frames.set(new Float32Array(replay.Vi.buffer, scratch, 4), i * 7 + 3);
+      }
+      if (!frames.every(Number.isFinite)) return null;
+      return { pose, count: bones.length, bones: btoa(String.fromCharCode(...new Uint8Array(frames.buffer))) };
+    }),
+  };
+}
+
+function createCoopPlayer() {
+  requireSpawnWorld();
+  const local = replay.replayPlayer.value >>> 0;
+  const localRig = heapPointer(local, 16);
+  const look = localRig && heapPointer(localRig, 48);
+  if (!look) throw new Error('The local character appearance has not loaded.');
+  const rig = withCoopScratch((scratch) => {
+    const name = new TextEncoder().encode('Co-op player');
+    new Uint8Array(replay.Vi.buffer, scratch, name.length).set(name);
+    const label = replay.newStringUtf8(scratch, name.length);
+    return replay.createCharacterRig(look, label, 0) >>> 0;
+  });
+  if (!validUnityObject(rig) || !unityClassIs(rig, 'CharacterRig')) throw new Error('Unity did not create the co-op character.');
+  const object = replay.getComponentGameObject(rig, 0);
+  const native = heapPointer(object, 8);
+  const root = replay.replayTransform(rig, 0);
+  const dispose = () => {
+    if (validUnityObject(object) && heapPointer(object, 8) === native) replay.destroyNativeObject(native, 0, 0);
+  };
+  try {
+    const bones = coopRigBones(rig);
+    let appliedFrame;
+    if (!validUnityObject(root)) throw new Error('The co-op character has no root transform.');
+    return {
+      dispose,
+      move(pose, frame) {
+        if (!validUnityObject(object) || heapPointer(object, 8) !== native) return false;
+        withCoopScratch((scratch) => {
+          new Float32Array(replay.Vi.buffer, scratch, 3).set(pose.position);
+          new Float32Array(replay.Vi.buffer, scratch + 16, 4).set(pose.rotation);
+          replay.cinematicSetPosition(root, scratch, 0);
+          replay.cinematicSetRotation(root, scratch + 16, 0);
+          if (!frame || frame === appliedFrame || frame.length !== bones.length * 7) return;
+          appliedFrame = frame;
+          for (let i = 0; i < bones.length; i++) {
+            if (!validUnityObject(bones[i])) continue;
+            const offset = i * 7;
+            new Float32Array(replay.Vi.buffer, scratch, 3).set(frame.subarray(offset, offset + 3));
+            new Float32Array(replay.Vi.buffer, scratch + 16, 4).set(frame.subarray(offset + 3, offset + 7));
+            replay.setLocalPosition(bones[i], scratch, 0);
+            replay.setLocalRotation(bones[i], scratch + 16, 0);
+          }
+        });
+        return true;
+      },
+    };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
 }
 
 const customVehicleAssets = new Map();
@@ -2559,6 +2652,8 @@ const hooks = Object.freeze({
   spawnVehicle,
   createCoopJeep,
   coopJeepSpawnPose,
+  createCoopPlayerSampler,
+  createCoopPlayer,
   createPlayerFlight,
   prepareCustomVehicle,
   updateNewTrafficModels,

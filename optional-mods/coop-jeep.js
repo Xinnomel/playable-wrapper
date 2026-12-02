@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           coop-jeep
 // @name         Co-op Jeep Test
-// @version      0.1.0
+// @version      0.1.1
 // @apiVersion   1
 // @dependencies multiplayer, unity-hook-api
 // @description  Drive one shared Unity Jeep in an isolated private co-op session.
@@ -13,6 +13,10 @@ let hooks;
 api.events.emit('unity-hook-api:request', (service) => { hooks = service; });
 
 let room, peerId, state, jeep;
+let partner, sampler, remotePlayer, renderedJeep, renderedPartner;
+let lastFrameAt = 0;
+let lastPlayerAt = 0;
+let playerErrors = 0;
 let revision = 0;
 let waitingForCheckpoint = true;
 let claimPending = false;
@@ -20,7 +24,15 @@ let lastPoseAt = 0;
 let errors = 0;
 const send = (type, fields = {}) => api.race.send(JSON.stringify({ type, ...fields }));
 
+function clearPartner() {
+  remotePlayer?.dispose();
+  partner = remotePlayer = renderedPartner = null;
+  playerErrors = 0;
+}
+
 function clearRoom() {
+  clearPartner();
+  sampler = renderedJeep = null;
   jeep?.dispose();
   room = peerId = state = jeep = null;
   revision = 0;
@@ -32,6 +44,32 @@ function clearRoom() {
 async function loadCheckpoint() {
   const result = await api.race.request('coop-load');
   if (result?.error) api.ui.message(result.error, 'error');
+}
+
+function decodePlayerFrame(packet) {
+  if (!Number.isInteger(packet.count) || packet.count < 1 || packet.count > 160 ||
+      typeof packet.bones !== 'string' || packet.bones.length !== 4 * Math.ceil(packet.count * 28 / 3)) return null;
+  const bytes = Uint8Array.from(atob(packet.bones), (char) => char.charCodeAt(0));
+  if (bytes.length !== packet.count * 28) return null;
+  const frame = new Float32Array(bytes.buffer);
+  for (let i = 0; i < frame.length; i += 7) {
+    if (!frame.subarray(i, i + 3).every((n) => Number.isFinite(n) && Math.abs(n) <= 100)) return null;
+    const norm = Math.hypot(...frame.subarray(i + 3, i + 7));
+    if (!Number.isFinite(norm) || Math.abs(norm - 1) > 0.05) return null;
+  }
+  return frame;
+}
+
+function interpolatePose(from, target, amount) {
+  if (!from || Math.hypot(...from.position.map((coordinate, i) => coordinate - target.position[i])) > 15) return target;
+  const dot = from.rotation.reduce((sum, value, i) => sum + value * target.rotation[i], 0);
+  const sign = dot < 0 ? -1 : 1;
+  const rotation = from.rotation.map((value, i) => value + (target.rotation[i] * sign - value) * amount);
+  const norm = Math.hypot(...rotation);
+  return {
+    position: from.position.map((value, i) => value + (target.position[i] - value) * amount),
+    rotation: norm > 0 ? rotation.map((value) => value / norm) : target.rotation,
+  };
 }
 
 function handlePacket(raw) {
@@ -50,6 +88,16 @@ function handlePacket(raw) {
       peerId = packet.peerId;
       state = packet.vehicles[0] ?? null;
       break;
+    case 'presence':
+      if (packet.players < 2) clearPartner();
+      if (room) room.players = packet.players;
+      break;
+    case 'coop-player': {
+      if (!peerId || packet.peerId === peerId) break;
+      const frame = decodePlayerFrame(packet);
+      if (frame) partner = { pose: packet.pose, frame, receivedAt: performance.now() };
+      break;
+    }
     case 'coop-save':
       if (!room) break;
       revision = packet.revision;
@@ -63,6 +111,8 @@ function handlePacket(raw) {
       state = packet.vehicle;
       if (claimPending && state.controller === peerId && jeep) {
         claimPending = false;
+        if (renderedJeep) jeep.move(state.pose);
+        renderedJeep = null;
         jeep.setLocalPhysics(true);
         if (!jeep.enter()) send('coop-vehicle-release', { id: state.id, pose: state.pose });
       }
@@ -94,19 +144,49 @@ window.addEventListener('keydown', (event) => {
   send('coop-vehicle-claim', { id: state.id });
 }, true);
 
+function updatePlayer(now, blend) {
+  if (!hooks.createCoopPlayerSampler || room.players < 2 || playerErrors >= 3) return;
+  try {
+    if (now - lastPlayerAt >= 100) {
+      lastPlayerAt = now;
+      if (!sampler?.active()) sampler = hooks.createCoopPlayerSampler();
+      const player = sampler.sample();
+      if (player) send('coop-player', player);
+    }
+    if (partner && now - partner.receivedAt > 2000) clearPartner();
+    if (partner) {
+      remotePlayer ??= hooks.createCoopPlayer();
+      renderedPartner = interpolatePose(renderedPartner, partner.pose, blend);
+      if (!remotePlayer.move(renderedPartner, partner.frame)) remotePlayer = renderedPartner = null;
+    }
+    playerErrors = 0;
+  } catch (error) {
+    if (++playerErrors === 3) api.ui.message('Other player unavailable: ' + error.message, 'error');
+  }
+}
+
 function update(now) {
   requestAnimationFrame(update);
-  if (!state || !peerId || !hooks?.createCoopJeep || hooks.readGameUiState()?.state !== 'playing' ||
-      now - lastPoseAt < 100 || errors >= 3) return;
-  lastPoseAt = now;
+  const elapsed = Math.min(100, now - lastFrameAt);
+  lastFrameAt = now;
+  if (!room || !peerId || !hooks?.createCoopJeep || hooks.readGameUiState()?.state !== 'playing') return;
+  const blend = 1 - Math.exp(-elapsed / 60);
+  updatePlayer(now, blend);
+  if (!state || errors >= 3) return;
   try {
-    if (!jeep?.active()) jeep = hooks.createCoopJeep(state.pose);
+    if (!jeep?.active()) {
+      jeep = hooks.createCoopJeep(state.pose);
+      renderedJeep = null;
+    }
     if (state.controller === peerId) {
+      if (now - lastPoseAt < 100) return;
+      lastPoseAt = now;
       const pose = jeep.sample() ?? state.pose;
       send(jeep.driving() ? 'coop-vehicle-pose' : 'coop-vehicle-release', { id: state.id, pose });
     } else {
       jeep.setLocalPhysics(false);
-      jeep.move(state.pose);
+      renderedJeep = interpolatePose(renderedJeep, state.pose, blend);
+      jeep.move(renderedJeep);
     }
     errors = 0;
   } catch (error) {
@@ -116,7 +196,7 @@ function update(now) {
 requestAnimationFrame(update);
 
 function connect(type, endpoint, fields) {
-  if (!hooks?.createCoopJeep) return { error: 'Install the co-op test Unity Hook API first.' };
+  if (!hooks?.createCoopPlayer) return { error: 'Install the updated co-op test Unity Hook API first.' };
   return api.race.request('connect', {
     endpoint,
     hello: { type, mode: 'coop', version: 1, build: hooks.build, maxPlayers: 2, ...fields },

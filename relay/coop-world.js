@@ -69,6 +69,15 @@ function createCoopWorld({ file, hostToken }) {
       try {
         const vehicle = vehicles.get(packet.id);
         switch (packet.type) {
+          case 'coop-player': {
+            const transform = pose(packet.pose);
+            const { count, bones } = packet;
+            if (!transform || !Number.isInteger(count) || count < 1 || count > 160 ||
+                typeof bones !== 'string' || bones.length !== 4 * Math.ceil(count * 28 / 3) ||
+                !/^[A-Za-z0-9+/]+={0,2}$/.test(bones)) throw new Error('Invalid co-op player pose.');
+            broadcast({ type: 'coop-player', peerId: player.peerId, pose: transform, count, bones });
+            break;
+          }
           case 'coop-save-get':
             send(player, savePacket(checkpoint));
             break;

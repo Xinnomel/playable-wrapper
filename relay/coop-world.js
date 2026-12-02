@@ -80,11 +80,12 @@ function createCoopWorld({ file, hostToken }) {
             const next = packet.cars.map((car) => {
               const transform = pose(car?.pose);
               if (!Number.isSafeInteger(car?.id) || car.id < 1 || ids.has(car.id) ||
-                  !validStyle(car.style) || !validColor(car.color) || !transform) {
+                  !validStyle(car.style) || !validColor(car.color) || !transform ||
+                  (car.driver !== undefined && typeof car.driver !== 'boolean')) {
                 throw new Error('Invalid traffic car.');
               }
               ids.add(car.id);
-              return { id: car.id, style: car.style, color: car.color, pose: transform };
+              return { id: car.id, style: car.style, color: car.color, pose: transform, driver: car.driver === true };
             });
             traffic = next;
             broadcast({ type: 'coop-traffic', cars: traffic });

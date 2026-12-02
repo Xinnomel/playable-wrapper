@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           coop-jeep
 // @name         Co-op Jeep Test
-// @version      0.1.3
+// @version      0.1.4
 // @apiVersion   1
 // @dependencies multiplayer, unity-hook-api
 // @description  Drive shared parked cars and a Jeep in an isolated private co-op session.
@@ -18,6 +18,7 @@ const traffic = new Map();
 let lastTrafficAt = 0;
 let trafficReceived = false;
 let trafficFailed = false;
+let driverWarningShown = false;
 let partner, sampler, remotePlayer, renderedPartner;
 let lastFrameAt = 0;
 let lastPlayerAt = 0;
@@ -42,7 +43,7 @@ function clearRoom() {
   for (const entry of traffic.values()) entry.car?.dispose();
   traffic.clear();
   hooks?.setCoopTrafficGuest?.(false);
-  trafficReceived = trafficFailed = false;
+  trafficReceived = trafficFailed = driverWarningShown = false;
   room = peerId = null;
   revision = 0;
   waitingForCheckpoint = true;
@@ -221,6 +222,16 @@ function updateTraffic(now, blend) {
       if (!entry.car?.active()) {
         entry.car = hooks.createCoopVehicle({ ...entry.state, traffic: true });
         entry.rendered = entry.state.pose;
+      }
+      if (!entry.driverFailed) {
+        try { entry.car.setTrafficDriver?.(entry.state.driver === true); }
+        catch (error) {
+          entry.driverFailed = true;
+          if (!driverWarningShown) {
+            driverWarningShown = true;
+            api.ui.message('A traffic driver could not render: ' + error.message, 'error');
+          }
+        }
       }
       entry.rendered = interpolatePose(entry.rendered, entry.state.pose, blend);
       entry.car.move(entry.rendered);

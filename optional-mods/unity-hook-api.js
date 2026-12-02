@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           unity-hook-api
 // @name         Unity Hook API
-// @version      1.2.52
+// @version      1.2.53
 // @apiVersion   1
 // @description  Shared build-specific Unity hooks for camera, lighting, and meshes.
 // ==/SunnyMod==
@@ -72,6 +72,8 @@ const GETTERS = {
   spawnPedestrian: 19809, spawnTrafficCar: POPULATION_SPAWN_TRAFFIC, removeTrafficCar: 19804, knockTrafficCar: 12148,
   setLocalPosition: 1668, setLocalRotation: 1147, quaternionEuler: 815,
   setRigidbodyPosition: 55062, setRigidbodyKinematic: 5392,
+  moveRigidbodyPosition: 29325, moveRigidbodyRotation: 29323,
+  createCivilianLook: 7094, getVehicleSeat: 12106,
   wakeParkedVehicle: 19518, enterPlayerVehicle: 4366, setBodyInterpolation: 4658,
   createCharacterRig: 3033, getLocalPosition: 2884, getLocalRotation: 4072,
   getRigidbodyMass: 10539, setRigidbodyMass: 4659,
@@ -1519,6 +1521,52 @@ function findCoopParked({ style, origin, scooter }, scratch) {
   return 0;
 }
 
+const ADD_TRAFFIC_DRIVER_ANIMATOR_SLOT = 2846880;
+function attachCoopTrafficDriver(car) {
+  const { population } = coopTrafficList();
+  const rng = population && heapPointer(population, 52);
+  if (!rng || !unityClassIs(rng, 'Random')) throw new Error('The traffic appearance pool is unavailable.');
+  return withCoopScratch((scratch) => {
+    const look = replay.createCivilianLook(rng, 0);
+    if (!look || !unityClassIs(look, 'CharacterLook')) throw new Error('Could not select a traffic driver.');
+    const name = new TextEncoder().encode('Co-op traffic driver');
+    new Uint8Array(replay.Vi.buffer, scratch, name.length).set(name);
+    const label = replay.newStringUtf8(scratch, name.length);
+    const rig = replay.createCharacterRig(look, label, 0) >>> 0;
+    if (!validUnityObject(rig) || !unityClassIs(rig, 'CharacterRig')) throw new Error('Could not create the traffic driver.');
+    const object = replay.getComponentGameObject(rig, 0);
+    const native = heapPointer(object, 8);
+    const dispose = () => {
+      if (validUnityObject(object) && heapPointer(object, 8) === native) replay.destroyNativeObject(native, 0, 0);
+    };
+    try {
+      const driver = replay.replayTransform(rig, 0);
+      const parent = replay.replayTransform(car, 0);
+      if (![driver, parent].every(validUnityObject)) throw new Error('Could not find the traffic seat transform.');
+      replay.setTransformParent(driver, parent, 0, 0);
+      replay.getVehicleSeat(scratch, car, 0);
+      const position = new Float32Array(replay.Vi.buffer, scratch, 3);
+      position[1] += 0.04 - replay.getDriverHipHeight(rig, 0);
+      if (!position.every(Number.isFinite)) throw new Error('The traffic seat is invalid.');
+      replay.setLocalPosition(driver, scratch, 0);
+
+      // TrafficCar.Create installs this animator in its native driving state.
+      replay.initializeType(ADD_TRAFFIC_DRIVER_ANIMATOR_SLOT);
+      const animator = replay.addComponentGeneric(object, heapPointer(ADD_TRAFFIC_DRIVER_ANIMATOR_SLOT, 0));
+      if (!validUnityObject(animator) || !unityClassIs(animator, 'CharacterAnimator')) {
+        throw new Error('The traffic driving animation is unavailable.');
+      }
+      const fields = new DataView(replay.Vi.buffer);
+      fields.setUint32(animator + 16, rig, true);
+      fields.setInt32(animator + 20, 5, true);
+      return dispose;
+    } catch (error) {
+      dispose();
+      throw error;
+    }
+  });
+}
+
 function createCoopVehicle({ pose, origin, style = 9, color = [0.2, 0.48, 0.8, 1], scooter = false, traffic = false }) {
   requireSpawnWorld();
   const car = withCoopScratch((scratch) => {
@@ -1537,22 +1585,27 @@ function createCoopVehicle({ pose, origin, style = 9, color = [0.2, 0.48, 0.8, 1
   const active = () => validUnityObject(car) && heapPointer(car, 8) === native;
   const player = () => replay.replayPlayer.value >>> 0;
   const driving = () => active() && validUnityObject(player()) && heapPointer(player(), FIELDS.current) === car;
-  let localPhysics;
+  let localPhysics, trafficDriver;
   function setLocalPhysics(enabled) {
     if (!active() || localPhysics === enabled) return;
-    replay.setBodyInterpolation(body, enabled ? 1 : 0, 0);
+    replay.setBodyInterpolation(body, enabled || traffic ? 1 : 0, 0);
     replay.setRigidbodyKinematic(body, enabled ? 0 : 1, 0);
     localPhysics = enabled;
   }
-  function move(transform) {
+  function move(transform, snap = false) {
     if (!active()) return;
     withCoopScratch((scratch) => {
       const root = replay.replayTransform(car, 0);
       if (!validUnityObject(root)) return;
       new Float32Array(replay.Vi.buffer, scratch, 3).set(transform.position);
       new Float32Array(replay.Vi.buffer, scratch + 16, 4).set(transform.rotation);
-      replay.cinematicSetPosition(root, scratch, 0);
-      replay.cinematicSetRotation(root, scratch + 16, 0);
+      if (traffic && !snap) {
+        replay.moveRigidbodyPosition(body, scratch, 0);
+        replay.moveRigidbodyRotation(body, scratch + 16, 0);
+      } else {
+        replay.cinematicSetPosition(root, scratch, 0);
+        replay.cinematicSetRotation(root, scratch + 16, 0);
+      }
     });
   }
   function nearby() {
@@ -1561,18 +1614,23 @@ function createCoopVehicle({ pose, origin, style = 9, color = [0.2, 0.48, 0.8, 1
   }
   const slot = traffic ? null : COOP_VEHICLE_SLOTS.find((name) => !replay[name].value);
   if (traffic) {
-    replay.initializeType(GAME_OBJECT_TYPE_SLOT);
-    const objectType = heapPointer(GAME_OBJECT_TYPE_SLOT, 0);
-    replay.setColliderEnabled(findVehicleBoxCollider(car, objectType), 0, 0);
     new Uint8Array(replay.Vi.buffer)[car + 73] = 1; // Vehicle.Locked
   } else {
     if (!slot) throw new Error('The scene has reached its shared vehicle limit.');
     replay[slot].value = car;
   }
   setLocalPhysics(false);
-  move(pose);
+  move(pose, true);
   return {
     active, driving, nearby, move, setLocalPhysics,
+    setTrafficDriver(present) {
+      if (!traffic || !active() || present === Boolean(trafficDriver)) return;
+      if (present) trafficDriver = attachCoopTrafficDriver(car);
+      else {
+        trafficDriver?.();
+        trafficDriver = null;
+      }
+    },
     sample: () => active() ? withCoopScratch((scratch) => sampleTransform(car, scratch)) : null,
     enter() {
       if (!active() || !validUnityObject(player()) || heapPointer(player(), FIELDS.current)) return false;
@@ -1589,6 +1647,7 @@ function createCoopVehicle({ pose, origin, style = 9, color = [0.2, 0.48, 0.8, 1
     dispose() {
       if (!active()) return;
       if (slot) replay[slot].value = 0;
+      trafficDriver?.();
       if (driving()) setLocalPhysics(true);
       else replay.destroyNativeObject(heapPointer(replay.getComponentGameObject(car, 0), 8), 0, 0);
     },
@@ -1640,7 +1699,9 @@ function sampleCoopTraffic() {
         entry = { id: nextCoopTrafficId++, native };
         coopTrafficIds.set(pointer, entry);
       }
-      result.push({ id: entry.id, style, color, pose });
+      const driver = heapPointer(pointer, 36);
+      result.push({ id: entry.id, style, color, pose,
+        driver: validUnityObject(driver) && unityClassIs(driver, 'CharacterRig') });
     }
     return result;
   });

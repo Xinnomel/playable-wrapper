@@ -215,7 +215,9 @@ AI Disclaimer: Everything in this project is written by AI. The whole thing. The
 
 ### Two-player Jeep prototype
 
-Use the wrapper from the `coop-jeep-test` branch. Install `coop-jeep.js`,
+On Windows, download the portable co-op preview ZIP from the GitHub
+prerelease and follow its README. For a source build, use the wrapper from
+the `coop-jeep-test` branch. Install `coop-jeep.js`,
 `multiplayer.js`, `ghosts-api.js`, and `unity-hook-api.js` from `optional-mods/`
 in each test profile. Packaged builds also need
 `optional-mods/host/multiplayer-connection.js` in the profile's `mods/host/`.
@@ -238,5 +240,8 @@ server's `wss://…/ghosts` endpoint for remote players.
 
 Save checkpoints survive server restarts. Jeep position and driver ownership
 last for the room. The host publishes up to 24 loaded traffic cars. The guest renders those
-cars in Unity in place of locally simulated traffic. Guest traffic replicas
-are visual only. Traffic theft and live mission events are outside this test.
+cars in Unity with local collision bodies and visible NPC drivers. Driver
+appearance is selected locally. Traffic theft and live mission events are
+outside this test. For a remote relay, set `RELAY_HOST` as appropriate and
+configure TLS with `RELAY_TLS_CERT` and `RELAY_TLS_KEY`, or terminate TLS at
+your reverse proxy.

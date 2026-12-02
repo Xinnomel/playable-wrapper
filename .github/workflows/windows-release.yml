@@ -26,7 +26,10 @@ jobs:
             throw "The release tag must match package.json (v${version})."
           }
       - run: npm ci
-      - run: npm run dist:win
+      - if: ${{ !contains(github.ref_name, '-preview.') }}
+        run: npm run dist:win
+      - if: contains(github.ref_name, '-preview.')
+        run: npx electron-builder --win dir --x64 --publish never
       - name: Verify installer and update files
         shell: pwsh
         run: |
@@ -40,13 +43,35 @@ jobs:
           if (Test-Path dist/win-unpacked/resources/starter-mods/shader-loader.js) { throw 'Shader Loader must be optional.' }
           if (Test-Path dist/win-unpacked/resources/starter-mods/cinematic.js) { throw 'Cinematic must be optional.' }
           if (Get-ChildItem dist/win-unpacked/resources -Recurse -Filter Sunset.zip) { throw 'Sunset must be distributed separately.' }
+          if ($env:GITHUB_REF_NAME -like '*-preview.*') { exit 0 }
           $feed = Get-Content dist/win-unpacked/resources/app-update.yml -Raw
           if ($feed -notmatch '(?m)^private: true\s*$') { throw 'Private update feed is missing.' }
           $installers = @(Get-ChildItem dist/*-Setup-*.exe)
           if ($installers.Count -ne 1) { throw 'Expected one Windows installer.' }
           if (!(Test-Path ($installers[0].FullName + '.blockmap'))) { throw 'Missing blockmap.' }
           if (!(Test-Path dist/latest.yml)) { throw 'Missing update metadata.' }
+      - name: Assemble portable co-op preview
+        if: contains(github.ref_name, '-preview.')
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'sunny-coop-preview'
+          New-Item -ItemType Directory -Path "$stage/test-mods/host", "$stage/relay" -Force | Out-Null
+          Copy-Item -Recurse dist/win-unpacked "$stage/wrapper"
+          Copy-Item build/coop-preview/* "$stage/"
+          Copy-Item optional-mods/coop-jeep.js, optional-mods/multiplayer.js, optional-mods/ghosts-api.js, optional-mods/unity-hook-api.js "$stage/test-mods/"
+          Copy-Item optional-mods/host/multiplayer-connection.js "$stage/test-mods/host/"
+          Copy-Item relay/server.js, relay/protocol.js, relay/coop-world.js, relay/package.json, relay/package-lock.json "$stage/relay/"
+          npm --prefix "$stage/relay" ci --omit=dev
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install relay dependencies.' }
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/Sunny-Bay-Coop-$($env:GITHUB_REF_NAME)-win-x64.zip"
       - uses: actions/upload-artifact@v4
+        if: contains(github.ref_name, '-preview.')
+        with:
+          name: windows-installer
+          path: dist/Sunny-Bay-Coop-*-win-x64.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ !contains(github.ref_name, '-preview.') }}
         with:
           name: windows-installer
           path: |
@@ -69,4 +94,9 @@ jobs:
       - name: Publish verified Windows artifacts
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes release/*
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_NAME" == *-preview.* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${args[@]}" release/*

@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           unity-hook-api
 // @name         Unity Hook API
-// @version      1.2.53
+// @version      1.2.54
 // @apiVersion   1
 // @description  Shared build-specific Unity hooks for camera, lighting, and meshes.
 // ==/SunnyMod==
@@ -73,7 +73,7 @@ const GETTERS = {
   setLocalPosition: 1668, setLocalRotation: 1147, quaternionEuler: 815,
   setRigidbodyPosition: 55062, setRigidbodyKinematic: 5392,
   moveRigidbodyPosition: 29325, moveRigidbodyRotation: 29323,
-  createCivilianLook: 7094, getVehicleSeat: 12106,
+  getVehicleSeat: 12106,
   wakeParkedVehicle: 19518, enterPlayerVehicle: 4366, setBodyInterpolation: 4658,
   createCharacterRig: 3033, getLocalPosition: 2884, getLocalRotation: 4072,
   getRigidbodyMass: 10539, setRigidbodyMass: 4659,
@@ -1521,14 +1521,21 @@ function findCoopParked({ style, origin, scooter }, scratch) {
   return 0;
 }
 
+function coopLocalCharacterLook() {
+  const player = replay.replayPlayer.value >>> 0;
+  const rig = validUnityObject(player) && heapPointer(player, 16);
+  const look = rig && heapPointer(rig, 48);
+  if (!look || !unityClassIs(look, 'CharacterLook')) {
+    throw new Error('The local character appearance has not loaded.');
+  }
+  return look;
+}
+
 const ADD_TRAFFIC_DRIVER_ANIMATOR_SLOT = 2846880;
 function attachCoopTrafficDriver(car) {
-  const { population } = coopTrafficList();
-  const rng = population && heapPointer(population, 52);
-  if (!rng || !unityClassIs(rng, 'Random')) throw new Error('The traffic appearance pool is unavailable.');
+  // Guests suppress native traffic, so their traffic RNG is not an appearance source.
+  const look = coopLocalCharacterLook();
   return withCoopScratch((scratch) => {
-    const look = replay.createCivilianLook(rng, 0);
-    if (!look || !unityClassIs(look, 'CharacterLook')) throw new Error('Could not select a traffic driver.');
     const name = new TextEncoder().encode('Co-op traffic driver');
     new Uint8Array(replay.Vi.buffer, scratch, name.length).set(name);
     const label = replay.newStringUtf8(scratch, name.length);
@@ -1743,10 +1750,7 @@ function createCoopPlayerSampler() {
 
 function createCoopPlayer() {
   requireSpawnWorld();
-  const local = replay.replayPlayer.value >>> 0;
-  const localRig = heapPointer(local, 16);
-  const look = localRig && heapPointer(localRig, 48);
-  if (!look) throw new Error('The local character appearance has not loaded.');
+  const look = coopLocalCharacterLook();
   const rig = withCoopScratch((scratch) => {
     const name = new TextEncoder().encode('Co-op player');
     new Uint8Array(replay.Vi.buffer, scratch, name.length).set(name);

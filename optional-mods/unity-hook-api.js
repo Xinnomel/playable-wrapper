@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           unity-hook-api
 // @name         Unity Hook API
-// @version      1.2.51
+// @version      1.2.52
 // @apiVersion   1
 // @description  Shared build-specific Unity hooks for camera, lighting, and meshes.
 // ==/SunnyMod==
@@ -69,7 +69,7 @@ const GETTERS = {
   getPopulation: 39305, getPlayerPosition: 1092, getSafeSpot: 8871, nearestRoadLane: 8959, roadLanePoint: 3305, roadLaneDirection: 7086,
   makePlayerVehicle: 4937, createDriveableCar: 3298,
   createHelicopter: 12192, createBoat: 19745,
-  spawnPedestrian: 19809, spawnTrafficCar: POPULATION_SPAWN_TRAFFIC, knockTrafficCar: 12148,
+  spawnPedestrian: 19809, spawnTrafficCar: POPULATION_SPAWN_TRAFFIC, removeTrafficCar: 19804, knockTrafficCar: 12148,
   setLocalPosition: 1668, setLocalRotation: 1147, quaternionEuler: 815,
   setRigidbodyPosition: 55062, setRigidbodyKinematic: 5392,
   wakeParkedVehicle: 19518, enterPlayerVehicle: 4366, setBodyInterpolation: 4658,
@@ -280,7 +280,7 @@ function instrument(bytes) {
     } else if (id === 6) {
       const start = { offset: 0 };
       const count = readUint(body, start);
-      for (const name of [...HOOKS.values(), ...COOP_VEHICLE_SLOTS, 'cinematicPose', 'cinematicFrames', 'cinematicStockTransform', 'attachmentDrawState', 'attachmentDrawCount', 'flightMotor', 'trafficSamples', 'newTrafficSamples', 'hijackedTraffic', 'hijackedVehicle', 'loadedVehicleCount', 'allowVisibleTrafficSpawn', 'hudGraphicOwner', 'hudBannerMessage', 'hudWrongWayStyle', 'hudMissionHeaderStyle', 'hudTimerColor', 'hudHideRaceRank', 'hudTimerMessage', 'missionResultsOwner', 'missionResultsSubtitle', 'hudKeyStripBackground', 'hudKeyStripTransform', 'keyStripLabels', 'keyStripLabelCapture', 'dialogueOwner', 'dialogueBackground', 'cutsceneOwner', 'captureSkipButton', 'skipBackground', 'skipText', ...HUD_GRAPHIC_CALLS.map(([name]) => name)]) {
+      for (const name of [...HOOKS.values(), ...COOP_VEHICLE_SLOTS, 'cinematicPose', 'cinematicFrames', 'cinematicStockTransform', 'attachmentDrawState', 'attachmentDrawCount', 'flightMotor', 'trafficSamples', 'newTrafficSamples', 'hijackedTraffic', 'hijackedVehicle', 'loadedVehicleCount', 'allowVisibleTrafficSpawn', 'coopSuppressTraffic', 'hudGraphicOwner', 'hudBannerMessage', 'hudWrongWayStyle', 'hudMissionHeaderStyle', 'hudTimerColor', 'hudHideRaceRank', 'hudTimerMessage', 'missionResultsOwner', 'missionResultsSubtitle', 'hudKeyStripBackground', 'hudKeyStripTransform', 'keyStripLabels', 'keyStripLabelCapture', 'dialogueOwner', 'dialogueBackground', 'cutsceneOwner', 'captureSkipButton', 'skipBackground', 'skipText', ...HUD_GRAPHIC_CALLS.map(([name]) => name)]) {
         globals.set(name, count + globals.size);
       }
       const mutableI32Zero = Uint8Array.of(0x7f, 1, 0x41, 0, 0x0b);
@@ -348,8 +348,19 @@ function instrument(bytes) {
             Uint8Array.of(0x45, 0x04, 0x40),
             trafficSampleHead(globals, 'newTrafficSamples', 1), Uint8Array.of(0x0b),
           ]);
+          const locals = { offset: 0 };
+          const groups = readUint(functionBody, locals);
+          for (let group = 0; group < groups; group++) {
+            readUint(functionBody, locals);
+            locals.offset++;
+          }
+          const suppress = joinBytes([
+            Uint8Array.of(0x23), encodeUint(globals.get('coopSuppressTraffic')),
+            Uint8Array.of(0x04, 0x40, 0x0f, 0x0b),
+          ]);
           const patched = joinBytes([
-            functionBody.subarray(0, branch), condition,
+            functionBody.subarray(0, locals.offset), suppress,
+            functionBody.subarray(locals.offset, branch), condition,
             functionBody.subarray(branch, sampleAt), capture, functionBody.subarray(sampleAt),
           ]);
           replacements.push(body.subarray(last, entry), encodeUint(patched.length), patched);
@@ -1466,13 +1477,13 @@ const ADD_PARKED_CAR_SLOT = 2841424;
 let coopParkedType;
 
 function coopParkedInfo(pointer, scratch) {
-  if (!validUnityObject(pointer) || !unityClassIs(pointer, 'ParkedVehicle') ||
-      new Uint8Array(replay.Vi.buffer)[pointer + 36]) return null;
-  const style = heapPointer(pointer, 16);
+  if (!validUnityObject(pointer) || !unityClassIs(pointer, 'ParkedVehicle')) return null;
+  const scooter = Boolean(new Uint8Array(replay.Vi.buffer)[pointer + 36]);
+  const style = scooter ? 1 : heapPointer(pointer, 16);
   const origin = sampleTransform(pointer, scratch);
   const color = Array.from(new Float32Array(replay.Vi.buffer, pointer + 20, 4));
   return origin && style <= 9 && color.every((value) => Number.isFinite(value) && value >= 0 && value <= 1)
-    ? { style, origin, color } : null;
+    ? { style, origin, color, scooter } : null;
 }
 
 function nearbyCoopParked() {
@@ -1482,7 +1493,7 @@ function nearbyCoopParked() {
   return withCoopScratch((scratch) => coopParkedInfo(heapPointer(player, FIELDS.parked), scratch));
 }
 
-function findCoopParked({ style, origin }, scratch) {
+function findCoopParked({ style, origin, scooter }, scratch) {
   if (!coopParkedType) {
     for (const slot of [GAME_OBJECT_TYPE_SLOT, ADD_PARKED_CAR_SLOT]) replay.initializeType(slot);
     const probe = replay.newManagedObject(heapPointer(GAME_OBJECT_TYPE_SLOT, 0));
@@ -1502,23 +1513,22 @@ function findCoopParked({ style, origin }, scratch) {
   const list = replay.findSceneObjects(coopParkedType, 0, 0, 0);
   if (!list || !heapPointer(list, 12)) return 0;
   for (const pointer of readIl2CppArray(list, Uint32Array, 1, 8192)) {
-    if (heapPointer(pointer, 16) !== style) continue;
     const car = coopParkedInfo(pointer, scratch);
-    if (car && Math.hypot(...car.origin.position.map((value, axis) => value - origin.position[axis])) < 0.4) return pointer;
+    if (car?.style === style && car.scooter === scooter && Math.hypot(...car.origin.position.map((value, axis) => value - origin.position[axis])) < 0.4) return pointer;
   }
   return 0;
 }
 
-function createCoopVehicle({ pose, origin, style = 9, color = [0.2, 0.48, 0.8, 1] }) {
+function createCoopVehicle({ pose, origin, style = 9, color = [0.2, 0.48, 0.8, 1], scooter = false, traffic = false }) {
   requireSpawnWorld();
   const car = withCoopScratch((scratch) => {
-    const parked = origin && findCoopParked({ style, origin }, scratch);
+    const parked = origin && findCoopParked({ style, origin, scooter }, scratch);
     if (parked) return replay.wakeParkedVehicle(parked, 0) >>> 0;
     new Float32Array(replay.Vi.buffer, scratch, 3).set(pose.position);
     new Float32Array(replay.Vi.buffer, scratch + 16, 4).set(color);
     const [x, y, z, w] = pose.rotation;
     const heading = Math.atan2(2 * (w * y + z * x), 1 - 2 * (x * x + y * y)) * 180 / Math.PI;
-    return replay.createDriveableCar(style, scratch + 16, scratch, heading, 0, 0) >>> 0;
+    return replay.createDriveableCar(style, scratch + 16, scratch, heading, Number(scooter), 0) >>> 0;
   });
   if (!validUnityObject(car) || !unityClassIs(car, 'CarController')) throw new Error('Unity did not create the shared car.');
   const native = heapPointer(car, 8);
@@ -1549,9 +1559,16 @@ function createCoopVehicle({ pose, origin, style = 9, color = [0.2, 0.48, 0.8, 1
     return active() && validUnityObject(player()) &&
       !heapPointer(player(), FIELDS.current) && heapPointer(player(), FIELDS.nearby) === car;
   }
-  const slot = COOP_VEHICLE_SLOTS.find((name) => !replay[name].value);
-  if (!slot) throw new Error('The scene has reached its shared vehicle limit.');
-  replay[slot].value = car;
+  const slot = traffic ? null : COOP_VEHICLE_SLOTS.find((name) => !replay[name].value);
+  if (traffic) {
+    replay.initializeType(GAME_OBJECT_TYPE_SLOT);
+    const objectType = heapPointer(GAME_OBJECT_TYPE_SLOT, 0);
+    replay.setColliderEnabled(findVehicleBoxCollider(car, objectType), 0, 0);
+    new Uint8Array(replay.Vi.buffer)[car + 73] = 1; // Vehicle.Locked
+  } else {
+    if (!slot) throw new Error('The scene has reached its shared vehicle limit.');
+    replay[slot].value = car;
+  }
   setLocalPhysics(false);
   move(pose);
   return {
@@ -1571,11 +1588,62 @@ function createCoopVehicle({ pose, origin, style = 9, color = [0.2, 0.48, 0.8, 1
     },
     dispose() {
       if (!active()) return;
-      replay[slot].value = 0;
+      if (slot) replay[slot].value = 0;
       if (driving()) setLocalPhysics(true);
       else replay.destroyNativeObject(heapPointer(replay.getComponentGameObject(car, 0), 8), 0, 0);
     },
   };
+}
+
+function coopTrafficList() {
+  const population = replay.getPopulation(0) >>> 0;
+  const list = validUnityObject(population) && unityClassIs(population, 'Population') && heapPointer(population, 40);
+  const count = list && heapPointer(list, 12);
+  const items = list && heapPointer(list, 8);
+  if (!count || count > 512 || !items || heapPointer(items, 12) < count) return { population, cars: [] };
+  const cars = new Uint32Array(replay.Vi.buffer, items + 16, count).slice();
+  return { population, cars };
+}
+
+function setCoopTrafficGuest(enabled) {
+  if (!replay) return;
+  const wasGuest = Boolean(replay.coopSuppressTraffic.value);
+  replay.coopSuppressTraffic.value = Number(enabled);
+  if (!enabled || wasGuest) return;
+  const { population, cars } = coopTrafficList();
+  for (const pointer of cars) {
+    if (!trafficRenderer(pointer)) continue;
+    const object = replay.getComponentGameObject(pointer, 0);
+    replay.removeTrafficCar(population, pointer, 0);
+    if (validUnityObject(object)) replay.destroyNativeObject(heapPointer(object, 8), 0, 0);
+  }
+}
+
+const coopTrafficIds = new Map();
+let nextCoopTrafficId = 1;
+function sampleCoopTraffic() {
+  const { cars } = coopTrafficList();
+  const live = new Set(cars);
+  for (const pointer of coopTrafficIds.keys()) if (!live.has(pointer)) coopTrafficIds.delete(pointer);
+  return withCoopScratch((scratch) => {
+    const result = [];
+    for (const pointer of cars) {
+      if (result.length >= 24) break;
+      if (!trafficRenderer(pointer)) continue;
+      const style = heapPointer(pointer, 16);
+      const color = Array.from(new Float32Array(replay.Vi.buffer, pointer + 20, 4));
+      const pose = sampleTransform(pointer, scratch);
+      if (style > 9 || !pose || !color.every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) continue;
+      const native = heapPointer(pointer, 8);
+      let entry = coopTrafficIds.get(pointer);
+      if (!entry || entry.native !== native) {
+        entry = { id: nextCoopTrafficId++, native };
+        coopTrafficIds.set(pointer, entry);
+      }
+      result.push({ id: entry.id, style, color, pose });
+    }
+    return result;
+  });
 }
 
 const COOP_BONE_LIMIT = 160;
@@ -2726,6 +2794,8 @@ const hooks = Object.freeze({
   spawnVehicle,
   createCoopVehicle,
   nearbyCoopParked,
+  setCoopTrafficGuest,
+  sampleCoopTraffic,
   coopJeepSpawnPose,
   createCoopPlayerSampler,
   createCoopPlayer,

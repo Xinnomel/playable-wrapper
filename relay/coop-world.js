@@ -4,6 +4,9 @@ const { randomUUID, timingSafeEqual } = require('node:crypto');
 const { MAX_MESSAGE_BYTES, pose } = require('./protocol');
 
 const VEHICLE_LIMIT = 12;
+const validColor = (color) => Array.isArray(color) && color.length === 4 &&
+  color.every((value) => Number.isFinite(value) && value >= 0 && value <= 1);
+const validStyle = (style) => Number.isInteger(style) && style >= 0 && style <= 9;
 const savePacket = (checkpoint) => ({ type: 'coop-save', ...checkpoint });
 
 function validSave(save) {
@@ -61,6 +64,7 @@ function createCoopWorld({ file, hostToken }) {
   function createRoom(host) {
     const vehicles = new Map();
     let nextId = 1;
+    let traffic = [];
     const vehiclePacket = (vehicle) => ({ type: 'coop-vehicle', vehicle });
 
     function receive(player, packet, send, broadcast) {
@@ -68,6 +72,24 @@ function createCoopWorld({ file, hostToken }) {
       try {
         const vehicle = vehicles.get(packet.id);
         switch (packet.type) {
+          case 'coop-traffic': {
+            if (player !== host || !Array.isArray(packet.cars) || packet.cars.length > 24) {
+              throw new Error('Only the host can publish up to 24 traffic cars.');
+            }
+            const ids = new Set();
+            const next = packet.cars.map((car) => {
+              const transform = pose(car?.pose);
+              if (!Number.isSafeInteger(car?.id) || car.id < 1 || ids.has(car.id) ||
+                  !validStyle(car.style) || !validColor(car.color) || !transform) {
+                throw new Error('Invalid traffic car.');
+              }
+              ids.add(car.id);
+              return { id: car.id, style: car.style, color: car.color, pose: transform };
+            });
+            traffic = next;
+            broadcast({ type: 'coop-traffic', cars: traffic });
+            break;
+          }
           case 'coop-player': {
             const transform = pose(packet.pose);
             const { count, bones } = packet;
@@ -98,23 +120,21 @@ function createCoopWorld({ file, hostToken }) {
           }
           case 'coop-parked-claim': {
             const origin = pose(packet.origin);
-            const { style, color } = packet;
-            if (!origin || !Number.isInteger(style) || style < 0 || style > 9 ||
-                !Array.isArray(color) || color.length !== 4 ||
-                !color.every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
+            const { style, color, scooter = false } = packet;
+            if (!origin || !validStyle(style) || !validColor(color) || typeof scooter !== 'boolean') {
               throw new Error('Invalid parked vehicle.');
             }
             if ([...vehicles.values()].some((car) => car.controller === player.peerId)) {
               throw new Error('Release your current vehicle first.');
             }
-            const original = [...vehicles.values()].find((car) => car.origin && car.style === style &&
+            const original = [...vehicles.values()].find((car) => car.origin && car.style === style && car.scooter === scooter &&
               Math.hypot(...car.origin.position.map((value, axis) => value - origin.position[axis])) < 0.4);
             if (original) {
               send(player, vehiclePacket(original));
               throw new Error('This parked car is already shared. Use the shared car to claim it.');
             }
             if (vehicles.size >= VEHICLE_LIMIT) throw new Error('The room has reached its shared vehicle limit.');
-            const created = { id: nextId++, style, color, origin, pose: origin, controller: player.peerId };
+            const created = { id: nextId++, style, color, scooter, origin, pose: origin, controller: player.peerId };
             vehicles.set(created.id, created);
             broadcast(vehiclePacket(created));
             break;
@@ -151,8 +171,13 @@ function createCoopWorld({ file, hostToken }) {
       sync(player, send) {
         send(player, { type: 'coop-state', peerId: player.peerId, vehicles: [...vehicles.values()] });
         send(player, savePacket(checkpoint));
+        if (player !== host) send(player, { type: 'coop-traffic', cars: traffic });
       },
       leave(player, broadcast) {
+        if (player === host) {
+          traffic = [];
+          broadcast({ type: 'coop-traffic', cars: [] });
+        }
         for (const vehicle of vehicles.values()) {
           if (vehicle.controller !== player.peerId) continue;
           vehicle.controller = null;

@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           coop-jeep
 // @name         Co-op Jeep Test
-// @version      0.1.2
+// @version      0.1.3
 // @apiVersion   1
 // @dependencies multiplayer, unity-hook-api
 // @description  Drive shared parked cars and a Jeep in an isolated private co-op session.
@@ -14,6 +14,10 @@ api.events.emit('unity-hook-api:request', (service) => { hooks = service; });
 
 let room, peerId;
 const vehicles = new Map();
+const traffic = new Map();
+let lastTrafficAt = 0;
+let trafficReceived = false;
+let trafficFailed = false;
 let partner, sampler, remotePlayer, renderedPartner;
 let lastFrameAt = 0;
 let lastPlayerAt = 0;
@@ -35,6 +39,10 @@ function clearRoom() {
   sampler = null;
   for (const entry of vehicles.values()) entry.car?.dispose();
   vehicles.clear();
+  for (const entry of traffic.values()) entry.car?.dispose();
+  traffic.clear();
+  hooks?.setCoopTrafficGuest?.(false);
+  trafficReceived = trafficFailed = false;
   room = peerId = null;
   revision = 0;
   waitingForCheckpoint = true;
@@ -103,6 +111,22 @@ function handlePacket(raw) {
       if (packet.players < 2) clearPartner();
       if (room) room.players = packet.players;
       break;
+    case 'coop-traffic': {
+      if (!room || room.host || !Array.isArray(packet.cars)) break;
+      trafficReceived = true;
+      const live = new Set(packet.cars.map((car) => car.id));
+      for (const [id, entry] of traffic) {
+        if (live.has(id)) continue;
+        entry.car?.dispose();
+        traffic.delete(id);
+      }
+      for (const state of packet.cars) {
+        const entry = traffic.get(state.id);
+        if (entry) entry.state = state;
+        else traffic.set(state.id, { state, car: null, rendered: null });
+      }
+      break;
+    }
     case 'coop-player': {
       if (!peerId || packet.peerId === peerId) break;
       const frame = decodePlayerFrame(packet);
@@ -182,6 +206,34 @@ function updatePlayer(now, blend) {
   }
 }
 
+function updateTraffic(now, blend) {
+  if (!hooks.sampleCoopTraffic || trafficFailed) return;
+  try {
+    if (room.host) {
+      if (room.players < 2 || now - lastTrafficAt < 200) return;
+      lastTrafficAt = now;
+      send('coop-traffic', { cars: hooks.sampleCoopTraffic() });
+      return;
+    }
+    if (!trafficReceived) return;
+    hooks.setCoopTrafficGuest(true);
+    for (const entry of traffic.values()) {
+      if (!entry.car?.active()) {
+        entry.car = hooks.createCoopVehicle({ ...entry.state, traffic: true });
+        entry.rendered = entry.state.pose;
+      }
+      entry.rendered = interpolatePose(entry.rendered, entry.state.pose, blend);
+      entry.car.move(entry.rendered);
+    }
+  } catch (error) {
+    trafficFailed = true;
+    for (const entry of traffic.values()) entry.car?.dispose();
+    traffic.clear();
+    hooks.setCoopTrafficGuest(false);
+    api.ui.message('Shared traffic unavailable: ' + error.message, 'error');
+  }
+}
+
 function update(now) {
   requestAnimationFrame(update);
   const elapsed = Math.min(100, now - lastFrameAt);
@@ -189,6 +241,7 @@ function update(now) {
   if (!room || !peerId || !hooks?.createCoopVehicle || hooks.readGameUiState()?.state !== 'playing') return;
   const blend = 1 - Math.exp(-elapsed / 60);
   updatePlayer(now, blend);
+  updateTraffic(now, blend);
   for (const entry of vehicles.values()) {
     if (entry.errors >= 3) continue;
     const { state } = entry;

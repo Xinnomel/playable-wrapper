@@ -101,7 +101,11 @@ app.whenReady().then(async () => {
     ? await Promise.resolve().then(() => loadShaderpacks(shaderpacksDir, require('unzipper').Open))
       .catch((error) => ({ packs: [], errors: [error.message] }))
     : null;
-  const flags = expandFlags(argvFlags, modOrder);       // mods can switch on other flags (--speedrun does)
+  const isCoop = argvFlags.includes('coop');
+  const startupFlags = isCoop
+    ? argvFlags.filter((flag) => !['speedrun', 'record', 'play-best'].includes(flag)).concat('no-save', 'commands')
+    : argvFlags;
+  const flags = expandFlags(startupFlags, modOrder);       // mods can switch on other flags (--speedrun does)
   const launchFlags = [...flags];
   const NO_RPC = flags.has('no-rpc');
 
@@ -142,7 +146,8 @@ app.whenReady().then(async () => {
   ]));
 
   // --no-save / --speedrun use a throwaway in-memory session
-  const homeSession = flags.has('no-save') ? session.fromPartition('nosave') : session.defaultSession;
+  const homeSession = isCoop ? session.fromPartition('coop-jeep-test')
+    : flags.has('no-save') ? session.fromPartition('nosave') : session.defaultSession;
   const homeState = sessionState;
   let ses = homeSession;
   let raceSession;
@@ -179,7 +184,9 @@ app.whenReady().then(async () => {
         shaderpacks,
         mods: allMods.map((m) => ({ id: m.id, name: m.name, version: m.version, enabled: m.enabled, reason: m.reason })),
       };
-      const tag = `<script>window.__SEED__=${forHtml(pendingSeed)};window.__SUNNY=${forHtml(data)};</script>` +
+      const seed = pendingSeed;
+      if (isCoop && rel === '/index.html') pendingSeed = null;
+      const tag = `<script>window.__SEED__=${forHtml(seed)};window.__SUNNY=${forHtml(data)};</script>` +
         `<script>${SHIM}</script><script>${LOADER}</script>` +
         modOrder.map((mod) => modScript(mod, { configRoot: userFile('config'), modsRoot: modsDir })).join('');
       html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + tag) : tag + html;
@@ -257,7 +264,7 @@ app.whenReady().then(async () => {
     if (typeof seed === 'string' && seed) pendingSeed = seed;
     await win.loadURL('about:blank');                   // stops the game rewriting its save on unload
     await ses.clearStorageData();                       // wipes the in-memory session only
-    win.loadURL('game://app/index.html');
+    await win.loadURL('game://app/index.html');
   };
 
   let raceTransition = Promise.resolve();
@@ -378,17 +385,34 @@ app.whenReady().then(async () => {
     writeJson(userFile('keybinds.json'), keybinds);
   });
   ipcMain.on('session:set', (e, m) => { if (fromGame(e) && m && isPlainKey(m.key)) sessionState[m.key] = m.value; });
-  ipcMain.on('game:reset', (e, opts) => { if (fromGame(e)) doReset(opts || {}); });
+  ipcMain.on('game:reset', (e, opts) => { if (fromGame(e) && !isCoop) doReset(opts || {}); });
   ipcMain.on('game:quit', (e) => { if (fromGame(e)) app.quit(); });
   ipcMain.on('presence:set', (e, a) => { if (fromGame(e)) setPresence(a); });
   const fromGamePage = (e) => fromGame(e) && e.senderFrame?.url === 'game://app/index.html';
   const canUseRace = (e) => fromGamePage(e) && multiplayer;
+  let coopLoadPending = false;
   ipcMain.handle('race:transport', async (e, action, data) => {
     if (!canUseRace(e)) return { error: 'Multiplayer transport is unavailable.' };
     try {
       if (action === 'snapshot') return { packets: multiplayer.snapshot() };
+      if (action === 'coop-load' && isCoop) {
+        const checkpoint = multiplayer.coopCheckpoint?.();
+        if (!checkpoint || typeof checkpoint.save !== 'string') return { error: 'No hosted checkpoint is available.' };
+        if (coopLoadPending) return { error: 'A checkpoint is already loading.' };
+        coopLoadPending = true;
+        try {
+          sessionState['coop-loaded-revision'] = checkpoint.revision;
+          await doReset({ seed: checkpoint.save });
+          return {};
+        } finally {
+          coopLoadPending = false;
+        }
+      }
       if (action === 'leave') { await multiplayer.disconnect(); return {}; }
       if (action === 'connect') {
+        if (isCoop !== (data?.hello?.mode === 'coop')) return { error: 'Launch with --coop for the Jeep test.' };
+        if (isCoop && !multiplayer.coopCheckpoint) return { error: 'Install the co-op test multiplayer helper first.' };
+        if (isCoop) delete sessionState['coop-loaded-revision'];
         const supportsRace = modOrder.some((mod) => mod.id === 'speedrun' && mod.manifest.raceApi === '1');
         if (data.hello?.mode === 'speedrun' && !supportsRace) {
           return { error: 'Install the updated Speedrun mod to host a speedrun room.' };

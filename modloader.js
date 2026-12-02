@@ -225,7 +225,7 @@
   const save = { onLoad: (f) => { hooks.load.push(f); }, onSave: (f) => { hooks.save.push(f); }, raw: getSaveRaw };
   const presence = { set: (activity) => host.send('presence:set', activity) };
 
-  const localReset = flags.has('commands') && flags.has('no-save')
+  const localReset = flags.has('commands') && flags.has('no-save') && !flags.has('coop')
     ? { defaultCode: 'F9', swallow: true, onDown: () => game.reset({ full: true }), owner: 'core' }
     : null;
   const setRoomReset = (handler) => {
@@ -263,7 +263,7 @@
       },
     }),
     ...(id === 'debug' && { versions: { wrapper: S.wrapperVersion, game: S.gameVersion } }),
-    ...(id === 'multiplayer' && {
+    ...((id === 'multiplayer' || (id === 'coop-jeep' && flags.has('coop'))) && {
       copyRoomCode: (code) => host.invoke('race:copy-code', code),
       ...(typeof host.onRace === 'function' && {
         race: {

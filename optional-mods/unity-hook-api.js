@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           unity-hook-api
 // @name         Unity Hook API
-// @version      1.2.48
+// @version      1.2.49
 // @apiVersion   1
 // @description  Shared build-specific Unity hooks for camera, lighting, and meshes.
 // ==/SunnyMod==
@@ -69,7 +69,8 @@ const GETTERS = {
   createHelicopter: 12192, createBoat: 19745,
   spawnPedestrian: 19809, spawnTrafficCar: POPULATION_SPAWN_TRAFFIC, knockTrafficCar: 12148,
   setLocalPosition: 1668, setLocalRotation: 1147, quaternionEuler: 815,
-  setRigidbodyPosition: 55062,
+  setRigidbodyPosition: 55062, setRigidbodyKinematic: 5392,
+  enterPlayerVehicle: 4366,
   getRigidbodyMass: 10539, setRigidbodyMass: 4659,
   setBoxCenter: 2439, setBoxSize: 2438, getDriverHipHeight: 8895,
   newStringUtf8: 10672, gameObjectConstructor: 21783, gameObjectTransform: 725,
@@ -1415,6 +1416,87 @@ function spawnVehicle({ style, kind } = {}, placement = 0) {
   }
 }
 
+function withJeepScratch(callback) {
+  const scratch = replay.ij(48) >>> 0;
+  if (!scratch) throw new Error('Could not allocate Jeep state.');
+  try { return callback(scratch); }
+  finally { replay.jj(scratch); }
+}
+
+function coopJeepSpawnPose() {
+  const manager = requireSpawnWorld();
+  return withJeepScratch((scratch) => {
+    replay.getPlayerPosition(scratch, manager, 0);
+    const point = new Float32Array(replay.Vi.buffer, scratch, 3);
+    const origin = Array.from(point);
+    point[0] += 6;
+    const heading = sampleVehicleLane(manager, scratch);
+    if (heading === null) throw new Error('Move closer to a road before spawning the Jeep.');
+    const position = Array.from(new Float32Array(replay.Vi.buffer, scratch + 16, 3));
+    if (!position.every(Number.isFinite) || Math.hypot(position[0] - origin[0], position[2] - origin[2]) > 40) {
+      throw new Error('No nearby road lane was found.');
+    }
+    const half = heading * Math.PI / 360;
+    return { position, rotation: [0, Math.sin(half), 0, Math.cos(half)] };
+  });
+}
+
+function createCoopJeep(pose) {
+  requireSpawnWorld();
+  const car = withJeepScratch((scratch) => {
+    new Float32Array(replay.Vi.buffer, scratch, 3).set(pose.position);
+    new Float32Array(replay.Vi.buffer, scratch + 16, 4).set([0.2, 0.48, 0.8, 1]);
+    const [x, y, z, w] = pose.rotation;
+    const heading = Math.atan2(2 * (w * y + z * x), 1 - 2 * (x * x + y * y)) * 180 / Math.PI;
+    return replay.createDriveableCar(9, scratch + 16, scratch, heading, 0, 0) >>> 0;
+  });
+  if (!validUnityObject(car) || !unityClassIs(car, 'CarController')) throw new Error('Unity did not create the shared Jeep.');
+  const native = heapPointer(car, 8);
+  const body = heapPointer(car, 24);
+  if (!validUnityObject(body) || !unityClassIs(body, 'Rigidbody')) throw new Error('The shared Jeep has no rigidbody.');
+  const active = () => validUnityObject(car) && heapPointer(car, 8) === native;
+  const player = () => replay.replayPlayer.value >>> 0;
+  const driving = () => active() && validUnityObject(player()) && heapPointer(player(), FIELDS.current) === car;
+  let localPhysics;
+  function setLocalPhysics(enabled) {
+    if (!active() || localPhysics === enabled) return;
+    replay.setRigidbodyKinematic(body, enabled ? 0 : 1, 0);
+    localPhysics = enabled;
+  }
+  function move(transform) {
+    if (!active()) return;
+    withJeepScratch((scratch) => {
+      const root = replay.replayTransform(car, 0);
+      if (!validUnityObject(root)) return;
+      new Float32Array(replay.Vi.buffer, scratch, 3).set(transform.position);
+      new Float32Array(replay.Vi.buffer, scratch + 16, 4).set(transform.rotation);
+      replay.setRigidbodyPosition(body, scratch, 0);
+      replay.cinematicSetPosition(root, scratch, 0);
+      replay.cinematicSetRotation(root, scratch + 16, 0);
+    });
+  }
+  function nearby() {
+    return active() && validUnityObject(player()) &&
+      !heapPointer(player(), FIELDS.current) && heapPointer(player(), FIELDS.nearby) === car;
+  }
+  setLocalPhysics(false);
+  move(pose);
+  return {
+    active, driving, nearby, move, setLocalPhysics,
+    sample: () => active() ? withJeepScratch((scratch) => sampleTransform(car, scratch)) : null,
+    enter() {
+      if (!nearby()) return false;
+      replay.enterPlayerVehicle(player(), car, 0);
+      return driving();
+    },
+    dispose() {
+      if (!active()) return;
+      if (driving()) setLocalPhysics(true);
+      else replay.destroyNativeObject(heapPointer(replay.getComponentGameObject(car, 0), 8), 0, 0);
+    },
+  };
+}
+
 const customVehicleAssets = new Map();
 let customVehicleCleanup;
 let customWheelFrame;
@@ -2475,6 +2557,8 @@ const hooks = Object.freeze({
   supportsRoadVehicleSpawn: true,
   spawnObject,
   spawnVehicle,
+  createCoopJeep,
+  coopJeepSpawnPose,
   createPlayerFlight,
   prepareCustomVehicle,
   updateNewTrafficModels,

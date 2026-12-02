@@ -64,4 +64,4 @@ function sanitizeRaceSplit(value) {
   return { mission: value.mission, splitMs: value.splitMs, finished: value.finished };
 }
 
-module.exports = { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance, sanitizeChat, sanitizeRaceSplit };
+module.exports = { VERSION, MAX_MESSAGE_BYTES, pose, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance, sanitizeChat, sanitizeRaceSplit };

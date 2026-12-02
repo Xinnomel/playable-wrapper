@@ -8,6 +8,9 @@
 // @flag         --multiplayer: --commands
 // ==/SunnyMod==
 
+// Co-op mounts native cars and owns the transport in its separate session.
+if (api.flags.has('coop')) return;
+
 let ghosts;
 api.events.emit('ghosts-api:request', (service) => { ghosts = service; });
 if (ghosts?.version !== 1) throw new Error('Multiplayer requires Ghosts API version 1.');

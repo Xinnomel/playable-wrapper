@@ -21,7 +21,10 @@
       saveData: async (d) => { localStorage.setItem(KEY, run(hooks.save, d)); },
       loadData: async () => {
         const seed = window.__SEED__;          // handed over by api.game.reset({ seed })
-        if (seed) localStorage.setItem(KEY, seed);
+        if (seed) {
+          localStorage.setItem(KEY, seed);
+          if (window.__SUNNY?.flags?.includes('coop')) window.__SEED__ = null;
+        }
         return run(hooks.load, localStorage.getItem(KEY) ?? '');
       },
     },

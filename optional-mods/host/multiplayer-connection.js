@@ -17,7 +17,7 @@ function createMultiplayerConnection({ forward, reset, leave, Socket = WebSocket
     if (active) throw new Error('Leave your current room first.');
     if (!['host', 'join'].includes(hello?.type)) throw new Error('Invalid room request.');
     const socket = new Socket(relayURL(endpoint));
-    const state = { socket, room: null, presence: null, phase: null, round: 0, profiles: new Map(), loading: null };
+    const state = { socket, room: null, presence: null, phase: null, round: 0, profiles: new Map(), loading: null, coopState: null, checkpoint: null, vehicles: new Map() };
     active = state;
     socket.addEventListener('open', () => {
       if (active === state) socket.send(JSON.stringify({ ...hello, race: supportsRace }));
@@ -43,6 +43,14 @@ function createMultiplayerConnection({ forward, reset, leave, Socket = WebSocket
       if (packet.type === 'profile' && state.profiles.size <= 3) {
         const id = packet.peerId ?? 'legacy';
         if (state.profiles.has(id) || state.profiles.size < 3) state.profiles.set(id, packet);
+      }
+      if (state.room?.mode === 'coop') {
+        if (packet.type === 'coop-state' && Array.isArray(packet.vehicles)) {
+          state.coopState = packet;
+          state.vehicles = new Map(packet.vehicles.map((car) => [car.id, car]));
+        }
+        if (packet.type === 'coop-vehicle' && packet.vehicle) state.vehicles.set(packet.vehicle.id, packet.vehicle);
+        if (packet.type === 'coop-save') state.checkpoint = packet;
       }
       if (state.room?.mode === 'speedrun' && (!hello.lobby || state.room.lobby === true)) {
         if (packet.type === 'race-reset' && Number.isSafeInteger(packet.round) && packet.round > state.round) {
@@ -84,8 +92,13 @@ function createMultiplayerConnection({ forward, reset, leave, Socket = WebSocket
   return {
     connect,
     disconnect,
+    coopCheckpoint: () => active?.room?.mode === 'coop' ? active.checkpoint : null,
     snapshot() {
       if (!active?.room) return [];
+      if (active.room.mode === 'coop') {
+        const world = active.coopState && { ...active.coopState, vehicles: [...active.vehicles.values()] };
+        return [active.room, world, active.checkpoint, active.presence].filter(Boolean).map((packet) => JSON.stringify(packet));
+      }
       const start = active.phase?.type === 'race-go' ? { type: 'race-reset', round: active.round } : null;
       const room = !active.phase && active.room.lobby ? { ...active.room, round: active.round } : active.room;
       const race = start ? [start, active.loading, active.phase] : [active.phase, active.loading];

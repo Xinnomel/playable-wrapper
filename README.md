@@ -212,3 +212,28 @@ update manifest and blockmap. Keep `game/` local when building and releasing.*
 Everything in italics is written by AI.
 
 AI Disclaimer: Everything in this project is written by AI. The whole thing. The game is too I'm pretty sure.
+
+### Two-player Jeep prototype
+
+Use the wrapper from the `coop-jeep-test` branch. Install `coop-jeep.js`,
+`multiplayer.js`, `ghosts-api.js`, and `unity-hook-api.js` from `optional-mods/`
+in each test profile. Packaged builds also need
+`optional-mods/host/multiplayer-connection.js` in the profile's `mods/host/`.
+Launch with `--coop` to use a separate in-memory game partition.
+
+Run `npm --prefix relay ci`. Set `RELAY_COOP_SAVE` to a checkpoint file in an
+existing directory and `RELAY_COOP_HOST_TOKEN` to a random secret of at least
+24 bytes, then run `npm --prefix relay start`. Use
+`ws://127.0.0.1:8765/ghosts` for two clients on one machine or a private
+server's `wss://…/ghosts` endpoint for remote players.
+
+1. The host runs `/coop host <endpoint>` and enters the token. The guest runs
+   `/coop join <endpoint> <room-code>`.
+2. The host runs `/coop jeep`. Either player can press **E** at the Jeep to
+   claim the driver's seat when it is free. Exit normally to release it.
+3. The host runs `/coop save` to publish a checkpoint. New joiners load the
+   latest checkpoint automatically. Players in the room can run `/coop load`.
+
+Save checkpoints survive server restarts. Jeep position and driver ownership
+last for the room. The test synchronizes one native Jeep. Player characters,
+traffic, and live mission events are outside this prototype.

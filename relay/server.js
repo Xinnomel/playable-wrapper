@@ -5,7 +5,10 @@ const { randomBytes } = require('node:crypto');
 const { WebSocket, WebSocketServer } = require('ws');
 const { VERSION, MAX_MESSAGE_BYTES, CODE_PATTERN, BUILD_PATTERN, sanitizeFrame, sanitizeAppearance, sanitizeChat, sanitizeRaceSplit } = require('./protocol');
 
-function createRelay({ tls } = {}) {
+const { createCoopWorld } = require('./coop-world');
+
+function createRelay({ tls, coopOptions } = {}) {
+  const coop = coopOptions && createCoopWorld(coopOptions);
   const rooms = new Map();
   const handleRequest = (req, res) => {
     const alive = req.method === 'GET' && req.url === '/health';
@@ -86,14 +89,26 @@ function createRelay({ tls } = {}) {
         if (packet.type === 'host') {
           if (rooms.size >= 100) return reject('Relay is full. Try again later.');
           do { key = randomBytes(8).toString('hex').toUpperCase(); } while (rooms.has(key));
-          const mode = packet.mode === 'speedrun' ? 'speedrun' : 'free';
+          const mode = ['speedrun', 'coop'].includes(packet.mode) ? packet.mode : 'free';
+          if (mode === 'coop' && (!coop?.canHost(packet.hostToken) ||
+              [...rooms.values()].some((existing) => existing.mode === 'coop'))) {
+            return reject('Co-op hosting is unavailable or a co-op room already exists.');
+          }
           if (mode === 'speedrun' && (packet.race !== true || packet.lobby !== true)) return reject('Update the multiplayer mod to host a speedrun room.');
-          room = { key, build: packet.build, mode, capacity: packet.maxPlayers === 4 ? 4 : 2, players: new Set(), round: 0,
+          room = { key, build: packet.build, mode, capacity: mode !== 'coop' && packet.maxPlayers === 4 ? 4 : 2, players: new Set(), round: 0,
             ready: new Set(), votes: new Set(), profiles: new Map(), phase: 'waiting' };
+          if (mode === 'coop') {
+            room.world = coop.createRoom(socket);
+            room.host = socket;
+          }
           rooms.set(key, room);
         } else if (packet.type === 'join' && typeof packet.code === 'string' && CODE_PATTERN.test(packet.code)) {
           room = rooms.get(packet.code);
           if (!room) return reject('Room not found. Check the relay address and code.');
+          if (room.mode === 'coop' && packet.mode !== 'coop') {
+            room = null;
+            return reject('This room requires the co-op client.');
+          }
           if (room.mode === 'speedrun' && (packet.race !== true || packet.lobby !== true)) {
             room = null;
             return reject('Install the updated wrapper and Speedrun mod to join this race.');
@@ -117,8 +132,10 @@ function createRelay({ tls } = {}) {
         room.profiles.set(socket, sanitizeAppearance(packet.appearance));
         send(socket, {
           type: 'room', code: room.key, build: room.build, chat: true, profiles: true, mode: room.mode, capacity: room.capacity,
+          ...(room.mode === 'coop' && { host: room.host === socket }),
           ...(room.mode === 'speedrun' && { lobby: true, round: room.round }),
         });
+        room.world?.sync(socket, send);
         updateRoom(room);
         for (const peer of room.players) {
           if (peer !== socket) {
@@ -128,6 +145,9 @@ function createRelay({ tls } = {}) {
         }
         return;
       }
+
+      if (typeof packet.type === 'string' &&
+          room.world?.receive(socket, packet, send, (message) => broadcast(room, message))) return;
 
       if (packet.type === 'profile') {
         const appearance = sanitizeAppearance(packet.appearance);
@@ -201,6 +221,7 @@ function createRelay({ tls } = {}) {
       clearInterval(heartbeat);
       if (!room) return;
       room.players.delete(socket);
+      room.world?.leave(socket, (packet) => broadcast(room, packet));
       room.profiles.delete(socket);
       room.ready.clear();
       room.votes.clear();
@@ -227,7 +248,10 @@ if (require.main === module) {
   if (Boolean(cert) !== Boolean(key)) throw new Error('Set both RELAY_TLS_CERT and RELAY_TLS_KEY for WSS.');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid RELAY_PORT.');
   const tls = cert && { cert: fs.readFileSync(cert), key: fs.readFileSync(key) };
-  const { server, close } = createRelay({ tls });
+  const file = process.env.RELAY_COOP_SAVE;
+  const hostToken = process.env.RELAY_COOP_HOST_TOKEN;
+  const coopOptions = file || hostToken ? { file, hostToken } : null;
+  const { server, close } = createRelay({ tls, coopOptions });
   server.listen(port, host, () => console.log('Ghost relay listening on ' + host + ':' + port + '/ghosts'));
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void close());
 }

@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const SEND = new Set(['storage:set', 'keys:config', 'keys:save', 'session:set', 'game:reset', 'game:quit', 'presence:set', 'mods:config', 'race:packet']);
-const INVOKE = new Set(['mods:folder', 'shaderpacks:folder', 'speedrun:export', 'speedrun:replays', 'race:copy-code', 'race:transport']);
+const INVOKE = new Set(['mods:folder', 'mods:catalog', 'shaderpacks:folder', 'speedrun:export', 'speedrun:replays', 'race:copy-code', 'race:transport']);
 let keyCallback = null;
 let raceCallback = null;
 

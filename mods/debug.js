@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           debug
 // @name         Debug overlay
-// @version      1.0.0
+// @version      1.0.1
 // @apiVersion   1
 // @description  F3 toggles a read-only overlay with live diagnostics and saved game stats.
 // ==/SunnyMod==
@@ -28,6 +28,8 @@ function count(value) {
 }
 
 function draw(fps) {
+  let loaded;
+  api.events.emit('unity-hook-api:request', (hooks) => { loaded = hooks?.readLoadedCounts?.(); });
   const canvas = document.querySelector('canvas');
   const bridge = window.PlatformBridge;
   const practice = api.session.get('practice');
@@ -42,6 +44,9 @@ function draw(fps) {
     'Frame rate   ' + (fps === undefined ? 'Sampling…' : Math.round(fps) + ' FPS'),
     'Render size  ' + (canvas ? canvas.width + ' × ' + canvas.height : '—'),
     'Unity        ' + (window.unityInstance ? 'Ready' : 'Loading'),
+    'Loaded objects   ' + count(loaded?.objects),
+    'Loaded traffic   ' + count(loaded?.traffic),
+    'Loaded vehicles  ' + count(loaded?.vehicles),
     'Host pause   ' + (typeof bridge?.hostPaused === 'function' ? (bridge.hostPaused() ? 'Yes' : 'No') : '—'),
     'Session      ' + (practice ? 'Practice' : api.flags.has('speedrun') ? 'Speedrun' : api.flags.has('no-save') ? 'No-save' : 'Normal'),
     '',

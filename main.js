@@ -4,10 +4,9 @@ const fs = require('fs');
 const path = require('path');
 const { missingGameFiles } = require('./setup/install');
 const { openGameSetup } = require('./setup/window');
-const { createMultiplayerConnection } = require('./multiplayer-connection');
-const { loadShaderpacks } = require('./shaderpack-store');
-const { createReplayStore } = require('./speedrun-replays');
 const { scanMods, installStarterMods, orderMods, expandFlags, modScript } = require('./modhost');
+
+const { createModCatalog } = require('./mod-catalog');
 
 const DISCORD_CLIENT_ID = '1575119186454118460';
 
@@ -74,9 +73,33 @@ app.whenReady().then(async () => {
     legacySunset.reason = 'replaced by shader-loader';
   }
   const modOrder = orderMods(allMods);
+  const activeModIds = new Set(modOrder.map((mod) => mod.id));
+  const modCatalog = createModCatalog({ modsDir });
+  const developmentHostDir = app.isPackaged ? null : path.join(__dirname, 'optional-mods', 'host');
+  const installedHostDir = path.join(modsDir, 'host');
+  // Only these wrapper services may load an independently installed host helper.
+  function loadOptionalHost(id, filename, exportName) {
+    if (!activeModIds.has(id)) return null;
+    for (const directory of [installedHostDir, developmentHostDir]) {
+      if (!directory) continue;
+      const file = path.join(directory, filename);
+      if (!fs.existsSync(file)) continue;
+      try {
+        const service = require(file)[exportName];
+        if (typeof service !== 'function') throw new Error('Missing export ' + exportName);
+        return service;
+      } catch (error) {
+        console.warn('Could not load ' + file + ':', error.message);
+      }
+    }
+    return null;
+  }
+
   const shaderpacksDir = userFile('shaderpacks');
-  const shaderpacks = hasShaderLoader
-    ? await loadShaderpacks(shaderpacksDir).catch((error) => ({ packs: [], errors: [error.message] }))
+  const loadShaderpacks = loadOptionalHost('shader-loader', 'shaderpack-store.js', 'loadShaderpacks');
+  const shaderpacks = loadShaderpacks
+    ? await Promise.resolve().then(() => loadShaderpacks(shaderpacksDir, require('unzipper').Open))
+      .catch((error) => ({ packs: [], errors: [error.message] }))
     : null;
   const flags = expandFlags(argvFlags, modOrder);       // mods can switch on other flags (--speedrun does)
   const launchFlags = [...flags];
@@ -301,7 +324,10 @@ app.whenReady().then(async () => {
     return operation;
   }
 
-  const multiplayer = createMultiplayerConnection({
+  const createMultiplayerConnection = loadOptionalHost(
+    'multiplayer', 'multiplayer-connection.js', 'createMultiplayerConnection'
+  );
+  const multiplayer = createMultiplayerConnection?.({
     forward: (packet) => {
       if (win && !win.isDestroyed() && win.webContents.getURL() === 'game://app/index.html') {
         win.webContents.send('host:race', packet);
@@ -356,7 +382,7 @@ app.whenReady().then(async () => {
   ipcMain.on('game:quit', (e) => { if (fromGame(e)) app.quit(); });
   ipcMain.on('presence:set', (e, a) => { if (fromGame(e)) setPresence(a); });
   const fromGamePage = (e) => fromGame(e) && e.senderFrame?.url === 'game://app/index.html';
-  const canUseRace = (e) => fromGamePage(e) && modOrder.some((mod) => mod.id === 'multiplayer');
+  const canUseRace = (e) => fromGamePage(e) && multiplayer;
   ipcMain.handle('race:transport', async (e, action, data) => {
     if (!canUseRace(e)) return { error: 'Multiplayer transport is unavailable.' };
     try {
@@ -375,10 +401,20 @@ app.whenReady().then(async () => {
   });
   ipcMain.on('race:packet', (e, packet) => { if (canUseRace(e)) multiplayer.send(packet); });
   ipcMain.handle('race:copy-code', async (e, code) => {
-    if (!fromGamePage(e) || !modOrder.some((mod) => mod.id === 'multiplayer') ||
+    if (!canUseRace(e) ||
         typeof code !== 'string' || !/^[A-F0-9]{16}$/.test(code)) return false;
     await clipboard.writeText(code);
     return true;
+  });
+  ipcMain.handle('mods:catalog', async (e, action, id) => {
+    if (!fromGamePage(e)) return { error: 'The mod catalog is only available in the game.' };
+    try {
+      if (action === 'list') return { mods: await modCatalog.list() };
+      if (action === 'install') return { installed: await modCatalog.install(id) };
+      return { error: 'Unknown mod catalog action.' };
+    } catch (error) {
+      return { error: error.message };
+    }
   });
   ipcMain.handle('mods:folder', async (e) => {
     if (!fromGamePage(e)) return { error: 'Mods folder is only available in the game.' };
@@ -393,7 +429,7 @@ app.whenReady().then(async () => {
     return { error: 'Could not open the mods folder.' };
   });
   ipcMain.handle('shaderpacks:folder', async (e) => {
-    if (!fromGamePage(e) || !hasShaderLoader) return { error: 'Shader loader is unavailable.' };
+    if (!fromGamePage(e) || !loadShaderpacks) return { error: 'Shader loader is unavailable.' };
     try {
       await fs.promises.mkdir(shaderpacksDir, { recursive: true });
       const error = await shell.openPath(shaderpacksDir);
@@ -403,9 +439,10 @@ app.whenReady().then(async () => {
     }
   });
   const replaysFolder = userFile('replays');
-  const replayStore = createReplayStore(replaysFolder);
+  const createReplayStore = loadOptionalHost('replay-probe', 'speedrun-replays.js', 'createReplayStore');
+  const replayStore = createReplayStore?.(replaysFolder);
   ipcMain.handle('speedrun:replays', async (e, action, data) => {
-    if (!fromGamePage(e)) return { error: 'Replays are only available in the game.' };
+    if (!fromGamePage(e) || !replayStore) return { error: 'Replay mod is unavailable.' };
     try {
       if (action === 'finish' && flags.has('record') && flags.has('speedrun')) return await replayStore.finish(data);
       if (action === 'best' && flags.has('play-best') && flags.has('speedrun')) return await replayStore.best();

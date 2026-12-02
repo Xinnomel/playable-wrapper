@@ -93,8 +93,10 @@ if (typeof lastRun?.summary === 'string') {
   const totalPrefix = 'Total time saved vs previous PB: ';
   const flip = (value) => /^[+-]/.test(value) && value !== '+0.000'
     ? (value[0] === '+' ? '-' : '+') + value.slice(1) : value;
-  const summary = lastRun.summary.split('\n').map((line) => {
-    if (line === oldSignNote) return signNote;
+  const summary = lastRun.summary.split('\n').filter((line, index, lines) =>
+    line !== oldSignNote && line !== signNote &&
+    (line !== '' || (lines[index - 1] !== oldSignNote && lines[index - 1] !== signNote)),
+  ).map((line) => {
     if (oldSigns && line.startsWith(totalPrefix)) return totalPrefix + flip(line.slice(totalPrefix.length));
     if (!/^m\d{2} \| /.test(line)) return line;
     const columns = line.split(' | ');
@@ -156,8 +158,6 @@ const summarize = ({ date, total, splits: runSplits }, previousPB) => {
     'Total time saved vs previous PB: ' + saved(previousPB?.total, total),
     'Sum of best: ' + (sumOfBest.every(Number.isFinite)
       ? fmt(sumOfBest.reduce((sum, ms) => sum + ms, 0)) : 'Unavailable'),
-    '',
-    signNote,
     '',
     'Mission | Split time | Segment time | Segment saved | Cumulative saved | Best segment',
     ...runSplits.map(({ id, ms }) => [

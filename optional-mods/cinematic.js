@@ -1,10 +1,10 @@
 // ==SunnyMod==
 // @id           cinematic
 // @name         Cinematic camera test
-// @version      0.3.0
+// @version      0.4.1
 // @apiVersion   1
 // @description  U toggles freecam. F1 toggles cinematic HUD hiding.
-// @dependencies ghosts-api
+// @dependencies unity-hook-api
 // ==/SunnyMod==
 
 const gl = window.WebGL2RenderingContext?.prototype;
@@ -22,8 +22,8 @@ let previousFrame;
 let flightFrame;
 let override;
 let lastCameraFrames = 0;
-let ghosts;
-api.events.emit('ghosts-api:request', (value) => { ghosts = value; });
+let hooks;
+api.events.emit('unity-hook-api:request', (value) => { hooks = value; });
 let hiddenDraws = 0;
 let hideStyle;
 let ownsPointerLock = false;
@@ -77,12 +77,12 @@ function fly(timestamp) {
 function toggleCamera() {
   held.clear();
   if (!freecam) {
-    if (!ghosts?.createCameraOverride) {
-      api.ui.message('Install Ghosts API 1.0.5 or later for native freecam.', 'error');
+    if (!hooks?.createCameraOverride) {
+      api.ui.message('Install Unity Hook API for native freecam.', 'error');
       return;
     }
     try {
-      override = ghosts.createCameraOverride();
+      override = hooks.createCameraOverride();
       camera = startCamera(override.initial);
       writeCamera();
     } catch (err) {
@@ -107,12 +107,14 @@ function toggleCamera() {
   }
 }
 
-function toggleHud() {
+function toggleHud(event) {
+  if (event?.repeat) return;
   hidden = !hidden;
+  document.documentElement.toggleAttribute('data-cinematic-hide-hud', hidden);
   if (hidden) {
     hiddenDraws = 0;
     hideStyle = document.createElement('style');
-    hideStyle.textContent = 'body :is([style*="z-index: 2147483647"], [style*="z-index:2147483647"], #__practice) { visibility: hidden !important; }';
+    hideStyle.textContent = 'body :is([style*="z-index: 2147483647"], [style*="z-index:2147483647"], #__practice, [data-ui-customization-overlay]) { visibility: hidden !important; }';
     document.head.append(hideStyle);
   } else {
     hideStyle?.remove();

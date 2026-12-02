@@ -1,6 +1,5 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { Open } = require('unzipper');
 
 const MAX_ARCHIVE = 512 * 1024;
 const MAX_MANIFEST = 8 * 1024;
@@ -22,10 +21,10 @@ async function readEntry(files, name, limit) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function readShaderpack(file) {
+async function readShaderpack(file, archiveReader) {
   const archive = await fs.readFile(file);
   if (archive.length > MAX_ARCHIVE) throw new Error('Archive is too large');
-  const { files } = await Open.buffer(archive);
+  const { files } = await archiveReader.buffer(archive);
   const manifest = JSON.parse(await readEntry(files, 'shaderpack.json', MAX_MANIFEST));
   if (manifest?.format !== 1 || typeof manifest.id !== 'string' || !PACK_ID.test(manifest.id) ||
       typeof manifest.name !== 'string' || !manifest.name.trim() || manifest.name.length > 64 ||
@@ -39,7 +38,7 @@ async function readShaderpack(file) {
   return { id: manifest.id, name: manifest.name, azimuth: manifest.azimuth, elevation: manifest.elevation, defaults, atmosphere };
 }
 
-async function loadShaderpacks(directory) {
+async function loadShaderpacks(directory, archiveReader) {
   await fs.mkdir(directory, { recursive: true });
   const files = await fs.readdir(directory, { withFileTypes: true });
   const packs = [];
@@ -50,7 +49,7 @@ async function loadShaderpacks(directory) {
     try {
       const file = path.join(directory, entry.name);
       if ((await fs.stat(file)).size > MAX_ARCHIVE) throw new Error('Archive is too large');
-      const pack = await readShaderpack(file);
+      const pack = await readShaderpack(file, archiveReader);
       if (seen.has(pack.id)) throw new Error('Duplicate pack ID ' + pack.id);
       seen.add(pack.id);
       packs.push(pack);

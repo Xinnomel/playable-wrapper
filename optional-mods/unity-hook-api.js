@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           unity-hook-api
 // @name         Unity Hook API
-// @version      1.2.45
+// @version      1.2.48
 // @apiVersion   1
 // @description  Shared build-specific Unity hooks for camera, lighting, and meshes.
 // ==/SunnyMod==
@@ -10,6 +10,7 @@ const BUILD_HASH = '51565ebbc0fc821d0b0606f5a640587123fda7a5bd9cc8457add2db04c0c
 const BUILD_LENGTH = 22394900;
 const CAMERA_RIG_UPDATE = 38703;
 const TRAFFIC_CAR_UPDATE = 38685;
+const TRAFFIC_CAR_HIJACK = 19514;
 const VEHICLE_AWAKE = 38673;
 const VEHICLE_DESTROY = 38674;
 const DYNAMIC_PROP_TYPE_SLOT = 2849140;
@@ -47,11 +48,14 @@ const SET_WORLD_ROTATION = 1109;
 const HOOKS = new Map([[38265, 'replayPlayer'], [CAMERA_RIG_UPDATE, 'replayCameraRig']]);
 const FIELDS = { current: 36, nearby: 76, parked: 80, traffic: 84, jackable: 88 };
 const VEHICLE_VISUAL_SEAT = 56;
-const CAR_SEAT_PARENT = 156;
+const VEHICLE_VISUAL_ROOF = 52;
+const ADD_BOX_COLLIDER_SLOT = 2847452;
 const CAR_WHEEL_SPIN = 184;
 const CAR_WHEEL_STEER = 176;
 const TRAFFIC_WHEEL_SPIN = 132;
 const TRAFFIC_WHEEL_STEER = 136;
+const CHARACTER_MOTOR_MOVE = 1702;
+const CHARACTER_MOTOR_SWIM = 12047;
 const GETTERS = {
   sunsetGetSun: 54029,
   initializeType: 532, newManagedObject: 535, newManagedArray: 551,
@@ -60,18 +64,26 @@ const GETTERS = {
   getRectAnchoredPosition: 1225, setRectAnchoredPosition: 905,
   getTransformRect: 956,
   getGameManager: 38089, getGameHud: 38489, isGameMapOpen: 19641,
-  getPopulation: 39305, getPlayerPosition: 1092, getSafeSpot: 8871,
+  getPopulation: 39305, getPlayerPosition: 1092, getSafeSpot: 8871, nearestRoadLane: 8959, roadLanePoint: 3305, roadLaneDirection: 7086,
   makePlayerVehicle: 4937, createDriveableCar: 3298,
   createHelicopter: 12192, createBoat: 19745,
   spawnPedestrian: 19809, spawnTrafficCar: POPULATION_SPAWN_TRAFFIC, knockTrafficCar: 12148,
   setLocalPosition: 1668, setLocalRotation: 1147, quaternionEuler: 815,
   setRigidbodyPosition: 55062,
   getRigidbodyMass: 10539, setRigidbodyMass: 4659,
+  setBoxCenter: 2439, setBoxSize: 2438, getDriverHipHeight: 8895,
   newStringUtf8: 10672, gameObjectConstructor: 21783, gameObjectTransform: 725,
   addComponentGeneric: 643, setTransformParent: 860, setFilterMesh: 1708,
   setRendererMaterial: 1445, setMaterialMainTexture: 12877,
   textureConstructor: 2305, getTexturePixels32: 22812, setTexturePixels32: 3085,
   applyTexture: 2015,
+  getManagedTypeObject: 1523, findSceneObjects: 13141, getObjectName: 28256,
+  getComponentByType: 7649, getTransformParent: 19902, getFilterMesh: 4445,
+  canReadMesh: 3329, getMeshSubmeshCount: 5041, getSubmeshIndices: 22881,
+  getRendererMaterials: 42971, getMaterialMainTexture: 3113,
+  canReadTexture2D: 44295, getTextureWidth: 44307, getTextureHeight: 44305,
+  moveCharacterController: 15929, getColliderEnabled: 7994, setColliderEnabled: 5398,
+  teleportCharacterMotor: 4374,
   spawnDynamicProp: 1704,
   getComponentGameObject: 616, getGameObjectActiveSelf: 1823, setGameObjectActive: 719,
   meshVertexCount: 9315,
@@ -264,7 +276,7 @@ function instrument(bytes) {
     } else if (id === 6) {
       const start = { offset: 0 };
       const count = readUint(body, start);
-      for (const name of [...HOOKS.values(), 'cinematicPose', 'cinematicFrames', 'cinematicStockTransform', 'attachmentDrawState', 'attachmentDrawCount', 'trafficSamples', 'newTrafficSamples', 'loadedVehicleCount', 'allowVisibleTrafficSpawn', 'hudGraphicOwner', 'hudBannerMessage', 'hudWrongWayStyle', 'hudMissionHeaderStyle', 'hudTimerColor', 'hudHideRaceRank', 'hudTimerMessage', 'missionResultsOwner', 'missionResultsSubtitle', 'hudKeyStripBackground', 'hudKeyStripTransform', 'keyStripLabels', 'keyStripLabelCapture', 'dialogueOwner', 'dialogueBackground', 'cutsceneOwner', 'captureSkipButton', 'skipBackground', 'skipText', ...HUD_GRAPHIC_CALLS.map(([name]) => name)]) {
+      for (const name of [...HOOKS.values(), 'cinematicPose', 'cinematicFrames', 'cinematicStockTransform', 'attachmentDrawState', 'attachmentDrawCount', 'flightMotor', 'trafficSamples', 'newTrafficSamples', 'hijackedTraffic', 'hijackedVehicle', 'loadedVehicleCount', 'allowVisibleTrafficSpawn', 'hudGraphicOwner', 'hudBannerMessage', 'hudWrongWayStyle', 'hudMissionHeaderStyle', 'hudTimerColor', 'hudHideRaceRank', 'hudTimerMessage', 'missionResultsOwner', 'missionResultsSubtitle', 'hudKeyStripBackground', 'hudKeyStripTransform', 'keyStripLabels', 'keyStripLabelCapture', 'dialogueOwner', 'dialogueBackground', 'cutsceneOwner', 'captureSkipButton', 'skipBackground', 'skipText', ...HUD_GRAPHIC_CALLS.map(([name]) => name)]) {
         globals.set(name, count + globals.size);
       }
       const mutableI32Zero = Uint8Array.of(0x7f, 1, 0x41, 0, 0x0b);
@@ -291,6 +303,25 @@ function instrument(bytes) {
         const entry = start.offset;
         const length = readUint(body, start);
         const end = start.offset + length;
+        if (i + imports === TRAFFIC_CAR_HIJACK) {
+          // The factory returns the replacement CarController in local 3.
+          // Capture the source before the native method destroys its GameObject.
+          const functionBody = body.subarray(start.offset, end);
+          const factory = Uint8Array.of(0x10, 0xe2, 0x19, 0x21, 3);
+          const point = functionBody.findIndex((_, offset) =>
+            factory.every((byte, index) => functionBody[offset + index] === byte));
+          if (point < 0) throw new Error('Traffic hijack factory hook did not match.');
+          const at = point + factory.length;
+          const capture = joinBytes([
+            Uint8Array.of(0x20, 0, 0x24), encodeUint(globals.get('hijackedTraffic')),
+            Uint8Array.of(0x20, 3, 0x24), encodeUint(globals.get('hijackedVehicle')),
+          ]);
+          replacements.push(body.subarray(last, entry), encodeUint(length + capture.length),
+            functionBody.subarray(0, at), capture, functionBody.subarray(at));
+          last = end;
+          start.offset = end;
+          continue;
+        }
         if (i + imports === POPULATION_SPAWN_TRAFFIC) {
           // Retain the route and factory setup. Ignore the lane overlap result for forced placement.
           const check = Uint8Array.of(0x10, 0xaf, 0x7c, 0x0d, 0);
@@ -485,7 +516,8 @@ function instrument(bytes) {
         const isTraffic = i + imports === TRAFFIC_CAR_UPDATE;
         const isPopulationVisibility = i + imports === POPULATION_IS_HIDDEN;
         const vehicleDelta = i + imports === VEHICLE_AWAKE ? 1 : i + imports === VEHICLE_DESTROY ? -1 : 0;
-        if (name || isTraffic || isPopulationVisibility || vehicleDelta) {
+        const isMotorMove = i + imports === CHARACTER_MOTOR_MOVE || i + imports === CHARACTER_MOTOR_SWIM;
+        if (name || isTraffic || isPopulationVisibility || vehicleDelta || isMotorMove) {
           const locals = { offset: start.offset };
           const groups = readUint(body, locals);
           for (let group = 0; group < groups; group++) {
@@ -494,7 +526,10 @@ function instrument(bytes) {
           }
           // Save the existing 'this' argument in a dedicated global.
           const vehicleCount = encodeUint(globals.get('loadedVehicleCount'));
-          const hook = vehicleDelta
+          const hook = isMotorMove
+            ? joinBytes([Uint8Array.of(0x20, 0, 0x23), encodeUint(globals.get('flightMotor')),
+              Uint8Array.of(0x46, 0x04, 0x40, 0x0f, 0x0b)])
+            : vehicleDelta
             ? joinBytes([Uint8Array.of(0x23), vehicleCount, Uint8Array.of(0x41, vehicleDelta & 0x7f, 0x6a, 0x24), vehicleCount])
             : isPopulationVisibility
             ? joinBytes([
@@ -1231,6 +1266,108 @@ function requireSpawnWorld() {
   return manager;
 }
 
+function createPlayerFlight() {
+  requireSpawnWorld();
+  if (replay.flightMotor.value) throw new Error('A player flight session is already active.');
+  const player = replay.replayPlayer.value >>> 0;
+  if (validUnityObject(heapPointer(player, FIELDS.current))) throw new Error('Get out of the vehicle before flying.');
+  const motor = heapPointer(player, 24);
+  const controller = heapPointer(motor, 36);
+  if (!validUnityObject(motor) || !unityClassIs(motor, 'CharacterMotor') ||
+      !validUnityObject(controller) || !unityClassIs(controller, 'CharacterController') ||
+      !replay.getColliderEnabled(controller, 0)) throw new Error('The player’s on-foot controller is unavailable.');
+  const motorNative = heapPointer(motor, 8);
+  const controllerNative = heapPointer(controller, 8);
+  const transform = replay.replayTransform(motor, 0) >>> 0;
+  if (!validUnityObject(transform)) throw new Error('The player has no live transform.');
+  const scratch = replay.ij(16);
+  if (!scratch) throw new Error('Could not allocate flight data.');
+
+  let disposed = false;
+  let noclip = false;
+  const liveMotor = () => validUnityObject(motor) && heapPointer(motor, 8) === motorNative &&
+    heapPointer(motor, 36) === controller && validUnityObject(controller) && heapPointer(controller, 8) === controllerNative;
+  const inVehicle = () => validUnityObject(heapPointer(player, FIELDS.current));
+  const stopMomentum = () => {
+    new Float32Array(replay.Vi.buffer, motor + 40, 3).fill(0);
+    new Float32Array(replay.Vi.buffer, motor + 84, 3).fill(0);
+  };
+  const isLive = () => !disposed && liveMotor() && replay.replayPlayer.value >>> 0 === player &&
+    readGameUiState()?.state === 'playing' && !inVehicle();
+  stopMomentum();
+  replay.flightMotor.value = motor;
+  return {
+    isLive,
+    setNoclip(enabled) {
+      if (!isLive()) throw new Error('The player’s flight session ended.');
+      if (enabled === noclip) return;
+      replay.setColliderEnabled(controller, enabled ? 0 : 1, 0);
+      noclip = enabled;
+    },
+    step(strafe, vertical, forward, distance) {
+      if (!isLive() || !distance) return;
+      const camera = replay.replayMainCamera(0) >>> 0;
+      const view = validUnityObject(camera) ? replay.replayTransform(camera, 0) >>> 0 : transform;
+      if (!validUnityObject(view)) return;
+      replay.replayRotation(scratch, view, 0);
+      const [qx, qy, qz, qw] = new Float32Array(replay.Vi.buffer, scratch, 4);
+      const yaw = Math.atan2(2 * (qx * qz + qw * qy), 1 - 2 * (qx * qx + qy * qy));
+      const scale = distance / Math.max(1, Math.hypot(strafe, vertical, forward));
+      const dx = (strafe * Math.cos(yaw) + forward * Math.sin(yaw)) * scale;
+      const dy = vertical * scale;
+      const dz = (forward * Math.cos(yaw) - strafe * Math.sin(yaw)) * scale;
+      if (![dx, dy, dz].every(Number.isFinite)) return;
+      if (noclip) {
+        replay.replayPosition(scratch, transform, 0);
+        const position = new Float32Array(replay.Vi.buffer, scratch, 3);
+        position[0] += dx;
+        position[1] += dy;
+        position[2] += dz;
+        replay.teleportCharacterMotor(motor, scratch, 0);
+      } else {
+        new Float32Array(replay.Vi.buffer, scratch, 3).set([dx, dy, dz]);
+        replay.moveCharacterController(controller, scratch, 0);
+      }
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      replay.flightMotor.value = 0;
+      try {
+        if (liveMotor() && replay.replayPlayer.value >>> 0 === player && !inVehicle()) {
+          if (noclip) replay.setColliderEnabled(controller, 1, 0);
+          stopMomentum();
+        }
+      } finally {
+        replay.jj(scratch);
+      }
+    },
+  };
+}
+
+function sampleVehicleLane(manager, scratch) {
+  const city = heapPointer(manager, 28);
+  const roads = city && heapPointer(city, 16);
+  const segments = roads && heapPointer(roads, 12);
+  if (!roads || !unityClassIs(roads, 'RoadNetwork') || !segments || !unityClassIs(segments, 'List`1')) {
+    return null;
+  }
+  if (!replay.nearestRoadLane(roads, scratch, scratch + 32, scratch + 36, scratch + 40, 0)) return null;
+  const fields = new DataView(replay.Vi.buffer);
+  const index = fields.getInt32(scratch + 32, true);
+  const forward = fields.getUint8(scratch + 36);
+  const progress = fields.getFloat32(scratch + 40, true);
+  const items = heapPointer(segments, 8);
+  if (!items || index < 0 || index >= heapPointer(segments, 12) || !Number.isFinite(progress)) return null;
+  const segment = heapPointer(items, 16 + index * 4);
+  if (!segment) return null;
+  replay.roadLanePoint(scratch + 16, roads, segment, forward, progress, 0);
+  replay.roadLaneDirection(scratch + 32, roads, segment, forward, 0);
+  const direction = new Float32Array(replay.Vi.buffer, scratch + 32, 3);
+  if (!direction.every(Number.isFinite) || Math.hypot(direction[0], direction[2]) < 0.01) return null;
+  return Math.atan2(direction[0], direction[2]) * 180 / Math.PI;
+}
+
 function spawnVehicle({ style, kind } = {}, placement = 0) {
   if (!Number.isSafeInteger(placement) || placement < 0) {
     throw new Error('Unsupported vehicle placement.');
@@ -1249,11 +1386,13 @@ function spawnVehicle({ style, kind } = {}, placement = 0) {
     const distance = 6 + Math.floor((placement % 40) / 8) * 6;
     const nearby = [x + Math.cos(heading) * distance, y, z + Math.sin(heading) * distance];
     new Float32Array(replay.Vi.buffer, scratch, 3).set(nearby);
-    if (kind === 3) {
-      // Boats use the nearby position so the player can spawn one from the water.
-      new Float32Array(replay.Vi.buffer, scratch + 16, 3).set(nearby);
+    let yaw = 0;
+    if (isCar || kind === 1) {
+      yaw = sampleVehicleLane(manager, scratch);
+      if (yaw === null) throw new Error('No nearby road lane was found.');
     } else {
-      replay.getSafeSpot(scratch + 16, manager, scratch, 0);
+      // Helicopters and boats can be spawned away from roads.
+      new Float32Array(replay.Vi.buffer, scratch + 16, 3).set(nearby);
     }
     const position = new Float32Array(replay.Vi.buffer, scratch + 16, 3);
     if (!position.every(Number.isFinite) || Math.hypot(position[0] - x, position[2] - z) > 40) {
@@ -1262,9 +1401,9 @@ function spawnVehicle({ style, kind } = {}, placement = 0) {
     new Float32Array(replay.Vi.buffer, scratch + 32, 4).set([0.2, 0.48, 0.8, 1]);
     let vehicle;
     if (isCar) {
-      vehicle = replay.createDriveableCar(style, scratch + 32, scratch + 16, 0, 0, 0);
+      vehicle = replay.createDriveableCar(style, scratch + 32, scratch + 16, yaw, 0, 0);
     } else if (kind === 1) {
-      vehicle = replay.makePlayerVehicle(manager, kind, scratch + 16, 0, 0);
+      vehicle = replay.makePlayerVehicle(manager, kind, scratch + 16, yaw, 0);
     } else {
       const create = kind === 2 ? replay.createHelicopter : replay.createBoat;
       vehicle = create(scratch + 32, scratch + 16, 0, 0);
@@ -1315,12 +1454,14 @@ function destroyCustomAssets(assets) {
   }
 }
 
-function trackCustomVehicle(car, assets, wheels, traffic) {
-  customVehicleAssets.set(car, { native: heapPointer(car, 8), assets, wheels, traffic });
+function trackCustomVehicle(car, assets, wheels, trafficModel) {
+  const traffic = Boolean(trafficModel);
+  customVehicleAssets.set(car, { native: heapPointer(car, 8), assets, wheels, traffic, trafficModel });
   if (wheels.length) customWheelFrame ??= requestAnimationFrame(animateCustomWheels);
   customVehicleCleanup ??= setInterval(() => {
     for (const [vehicle, entry] of customVehicleAssets) {
       if (validUnityObject(vehicle) && heapPointer(vehicle, 8) === entry.native) continue;
+      if (entry.traffic && vehicle === (replay.hijackedTraffic.value >>> 0)) continue;
       destroyCustomAssets(entry.assets);
       customVehicleAssets.delete(vehicle);
     }
@@ -1331,9 +1472,8 @@ function trackCustomVehicle(car, assets, wheels, traffic) {
   }, 1000);
 }
 
-function prepareCustomVehicle(car, {
-  name, parts, topSpeedKph, acceleration, steering, braking, mass, seatOffset = [0, 0, 0],
-}, traffic = false) {
+function prepareCustomVehicle(car, model, traffic = false) {
+  const { name, parts, topSpeedKph, acceleration, steering, braking, mass, seatOffset = [0, 0, 0] } = model;
   requireSpawnWorld();
   if (!validUnityObject(car) || !unityClassIs(car, traffic ? 'TrafficCar' : 'CarController') || customVehicleAssets.has(car)) {
     throw new Error('A new car chassis is required.');
@@ -1357,6 +1497,19 @@ function prepareCustomVehicle(car, {
         (wheelPivot !== undefined && (!Array.isArray(wheelPivot) || wheelPivot.length !== 3 ||
           !wheelPivot.every(Number.isFinite)))) {
       throw new Error('Invalid custom vehicle mesh or texture.');
+    }
+  }
+
+  const boundsMin = [Infinity, Infinity, Infinity];
+  const boundsMax = [-Infinity, -Infinity, -Infinity];
+  let bodyParts = parts.filter((part) => !part.wheelPivot);
+  if (!bodyParts.length) bodyParts = parts;
+  for (const { vertices, wheelPivot } of bodyParts) {
+    for (let i = 0; i < vertices.length; i++) {
+      const axis = i % 3;
+      const coordinate = vertices[i] + (wheelPivot?.[axis] ?? 0);
+      boundsMin[axis] = Math.min(boundsMin[axis], coordinate);
+      boundsMax[axis] = Math.max(boundsMax[axis], coordinate);
     }
   }
 
@@ -1454,6 +1607,13 @@ function prepareCustomVehicle(car, {
       replay.setMaterialMainTexture(material, texture, 0);
       replay.setRendererMaterial(renderer, material, 0);
     }
+    const collider = findVehicleBoxCollider(car, objectType);
+    const center = boundsMin.map((min, axis) => (min + boundsMax[axis]) / 2);
+    const size = boundsMin.map((min, axis) => Math.max(0.1, boundsMax[axis] - min));
+    new Float32Array(replay.Vi.buffer, scratch, 3).set(center);
+    replay.setBoxCenter(collider, scratch, 0);
+    new Float32Array(replay.Vi.buffer, scratch, 3).set(size);
+    replay.setBoxSize(collider, scratch, 0);
     if (!traffic) {
       new Uint8Array(replay.Vi.buffer, scratch, encodedName.length).set(encodedName);
       const displayName = replay.newStringUtf8(scratch, encodedName.length) >>> 0;
@@ -1465,25 +1625,12 @@ function prepareCustomVehicle(car, {
         view.setFloat32(car + offset, view.getFloat32(car + offset, true) * multiplier, true);
       }
       replay.setRigidbodyMass(rigidbody, replay.getRigidbodyMass(rigidbody, 0) * mass, 0);
-      if (seatOffset.some(Boolean)) {
-        // When the chassis has a seat bone the driver uses that transform directly.
-        const seatParent = heapPointer(car, CAR_SEAT_PARENT);
-        if (validUnityObject(seatParent) && seatParent !== root) {
-          replay.replayLocalToWorld(scratch + 16, root, 0);
-          const matrix = new Float32Array(replay.Vi.buffer, scratch + 16, 16);
-          const target = transformPoint(matrix, ...seatOffset);
-          const origin = transformPoint(matrix, 0, 0, 0);
-          replay.replayPosition(scratch, seatParent, 0);
-          const world = new Float32Array(replay.Vi.buffer, scratch, 3);
-          world.set(Array.from(world, (coordinate, axis) => coordinate + target[axis] - origin[axis]));
-          replay.cinematicSetPosition(seatParent, scratch, 0);
-        } else {
-          new Float32Array(replay.Vi.buffer, visual + VEHICLE_VISUAL_SEAT, 3).set(seat);
-        }
-      }
+      new Float32Array(replay.Vi.buffer, visual + VEHICLE_VISUAL_SEAT, 3).set(seat);
+      // FitUnderRoof uses the stock visual's roof height. A custom body has no stock roof.
+      view.setFloat32(visual + VEHICLE_VISUAL_ROOF, 0, true);
     }
     replay.rendererSetEnabled(stockRenderer, 0, 0);
-    trackCustomVehicle(car, assets, wheels, traffic);
+    trackCustomVehicle(car, assets, wheels, traffic ? model : null);
   } catch (error) {
     destroyCustomAssets(children);
     destroyCustomAssets(assets);
@@ -1493,13 +1640,70 @@ function prepareCustomVehicle(car, {
   }
 }
 
+let boxColliderType;
+function findVehicleBoxCollider(car, objectType) {
+  if (!boxColliderType) {
+    replay.initializeType(ADD_BOX_COLLIDER_SLOT);
+    const probe = replay.newManagedObject(objectType);
+    replay.gameObjectConstructor(probe, 0);
+    if (!validUnityObject(probe)) throw new Error('Could not resolve the vehicle hitbox type.');
+    try {
+      const component = replay.addComponentGeneric(probe, heapPointer(ADD_BOX_COLLIDER_SLOT, 0));
+      if (!validUnityObject(component) || !unityClassIs(component, 'BoxCollider')) {
+        throw new Error('The build does not expose a compatible vehicle hitbox.');
+      }
+      boxColliderType = replay.getManagedTypeObject(heapPointer(component, 0) + 16);
+    } finally {
+      replay.destroyNativeObject(heapPointer(probe, 8), 0, 0);
+    }
+  }
+  const object = replay.getComponentGameObject(car, 0);
+  const collider = object && boxColliderType && replay.getComponentByType(object, boxColliderType, 0);
+  if (!validUnityObject(collider) || !unityClassIs(collider, 'BoxCollider')) {
+    throw new Error('The vehicle has no compatible hitbox.');
+  }
+  return collider;
+}
+
+function applyHijackedTrafficModel() {
+  const source = replay.hijackedTraffic.value >>> 0;
+  const car = replay.hijackedVehicle.value >>> 0;
+  replay.hijackedTraffic.value = 0;
+  replay.hijackedVehicle.value = 0;
+  const model = customVehicleAssets.get(source)?.trafficModel;
+  if (!model || !validUnityObject(car)) return;
+  prepareCustomVehicle(car, model);
+  const driver = replay.replayPlayer.value >>> 0;
+  if (!validUnityObject(driver) || heapPointer(driver, FIELDS.current) !== car) return;
+  const transform = replay.replayTransform(driver, 0);
+  if (!validUnityObject(transform)) return;
+  const hipHeight = replay.getDriverHipHeight(driver, 0);
+  if (!Number.isFinite(hipHeight)) return;
+  const seat = new Float32Array(replay.Vi.buffer, heapPointer(car, 28) + VEHICLE_VISUAL_SEAT, 3).slice();
+  const scratch = replay.ij(16);
+  if (!scratch) return;
+  try {
+    // Hijack enters the replacement chassis before the JS callback runs. Reapply Vehicle.Enter's seat calculation.
+    seat[1] += 0.04 - hipHeight;
+    new Float32Array(replay.Vi.buffer, scratch, 3).set(seat);
+    replay.setLocalPosition(transform, scratch, 0);
+  } finally {
+    replay.jj(scratch);
+  }
+}
+
 function updateNewTrafficModels(chooseModel) {
   if (readGameUiState()?.state !== 'playing') {
+    if (replay?.hijackedTraffic.value) {
+      replay.hijackedTraffic.value = 0;
+      replay.hijackedVehicle.value = 0;
+    }
     if (replay?.newTrafficSamples.value) {
       new Uint32Array(replay.Vi.buffer, replay.newTrafficSamples.value, TRAFFIC_BUCKETS).fill(0);
     }
     return;
   }
+  applyHijackedTrafficModel();
   if (!replay.newTrafficSamples.value) {
     const address = replay.ij(TRAFFIC_BUCKETS * 4);
     if (!address) throw new Error('Could not allocate new traffic samples.');
@@ -1518,6 +1722,141 @@ function updateNewTrafficModels(chooseModel) {
     if (!model) continue;
     prepareCustomVehicle(car, model, true);
     active++;
+  }
+}
+
+function readMapScene() {
+  requireSpawnWorld();
+  const memory = replay;
+  const scratch = memory.ij(64);
+  if (!scratch) throw new Error('Could not allocate map capture data.');
+  let probe = 0;
+  try {
+    for (const slot of [GAME_OBJECT_TYPE_SLOT, ADD_MESH_FILTER_SLOT, ADD_MESH_RENDERER_SLOT]) {
+      memory.initializeType(slot);
+    }
+    probe = memory.newManagedObject(heapPointer(GAME_OBJECT_TYPE_SLOT, 0));
+    if (!probe) throw new Error('Could not allocate the map capture probe.');
+    memory.gameObjectConstructor(probe, 0);
+    const filter = memory.addComponentGeneric(probe, heapPointer(ADD_MESH_FILTER_SLOT, 0));
+    const renderer = memory.addComponentGeneric(probe, heapPointer(ADD_MESH_RENDERER_SLOT, 0));
+    if (!unityClassIs(filter, 'MeshFilter') || !unityClassIs(renderer, 'MeshRenderer')) {
+      throw new Error('The build did not expose the expected map component types.');
+    }
+    // IL2CPP class + 16 is the by-value type used by its reflection bridge.
+    const filterType = memory.getManagedTypeObject(heapPointer(filter, 0) + 16);
+    const rendererType = memory.getManagedTypeObject(heapPointer(renderer, 0) + 16);
+    if (!filterType || !rendererType || memory.getComponentByType(probe, filterType, 0) !== filter ||
+        memory.getComponentByType(probe, rendererType, 0) !== renderer) {
+      throw new Error('Could not resolve the map component types.');
+    }
+    const found = memory.findSceneObjects(filterType, 0, 0, 0);
+    if (!found || !heapPointer(found, 12)) throw new Error('The active scene contains no mesh filters.');
+    const filters = readIl2CppArray(found, Uint32Array, 1, 150_000);
+    const meshes = new Map(), materials = new Map(), textures = new Map();
+    const nodes = [];
+    const excludedRoots = new Set();
+    for (const car of customVehicleAssets.keys()) {
+      if (validUnityObject(car)) excludedRoots.add(memory.replayTransform(car, 0) >>> 0);
+    }
+    let skipped = 0;
+
+    function nameOf(object, fallback) {
+      const string = memory.getObjectName(object, 0) >>> 0;
+      const length = string ? heapPointer(string, 8) : 0;
+      if (!length || length > 512 || string + 12 + length * 2 > memory.Vi.buffer.byteLength) return fallback;
+      return hudTextDecoder.decode(new Uint8Array(memory.Vi.buffer, string + 12, length * 2)) || fallback;
+    }
+
+    function captureMaterial(pointer) {
+      if (!validUnityObject(pointer)) return null;
+      if (materials.has(pointer)) return pointer;
+      const name = nameOf(pointer, 'Material');
+      const texture = memory.getMaterialMainTexture(pointer, 0) >>> 0;
+      if (validUnityObject(texture) && unityClassIs(texture, 'Texture2D') && !textures.has(texture) &&
+          memory.canReadTexture2D(texture, 0)) {
+        const width = memory.getTextureWidth(texture, 0);
+        const height = memory.getTextureHeight(texture, 0);
+        if (width > 0 && height > 0 && width * height <= 4_194_304) {
+          const pixels = memory.getTexturePixels32(texture, 0);
+          if (pixels && heapPointer(pixels, 12) === width * height) {
+            textures.set(texture, { name: nameOf(texture, name), width, height,
+              pixels: readIl2CppArray(pixels, Uint8Array, 4, 4_194_304) });
+          }
+        }
+      }
+      materials.set(pointer, { name, texture: textures.has(texture) ? texture : null });
+      return pointer;
+    }
+
+    for (const component of filters) {
+      if (component === filter || !validUnityObject(component) || !unityClassIs(component, 'MeshFilter')) continue;
+      const object = memory.getComponentGameObject(component, 0) >>> 0;
+      if (!validUnityObject(object)) continue;
+      const transform = memory.gameObjectTransform(object, 0) >>> 0;
+      let excluded = false;
+      if (excludedRoots.size) {
+        for (let parent = transform; validUnityObject(parent); parent = memory.getTransformParent(parent, 0) >>> 0) {
+          if (excludedRoots.has(parent)) {
+            excluded = true;
+            break;
+          }
+        }
+      }
+      if (excluded || !validUnityObject(transform)) continue;
+      const meshRenderer = memory.getComponentByType(object, rendererType, 0) >>> 0;
+      if (!validUnityObject(meshRenderer)) continue;
+      const mesh = memory.getFilterMesh(component, 0) >>> 0;
+      if (!validUnityObject(mesh)) continue;
+      if (!meshes.has(mesh)) {
+        if (!memory.canReadMesh(mesh, 0)) {
+          meshes.set(mesh, null);
+        } else {
+          const count = memory.meshVertexCount(mesh, 0);
+          const submeshes = memory.getMeshSubmeshCount(mesh, 0);
+          if (!count || count > 4_000_000 || !submeshes || submeshes > 512) {
+            meshes.set(mesh, null);
+          } else {
+            const vertices = readIl2CppArray(memory.replayVertices(mesh, 0), Float32Array, 3, 4_000_000);
+            const attributes = [];
+            for (const [channel, width, key] of [[1, 3, 'normals'], [3, 4, 'colors'], [4, 2, 'uv']]) {
+              if (!memory.meshHasAttribute(mesh, channel, 0)) continue;
+              const pointer = memory.meshReadAttribute(mesh, channel, 0, width, 0);
+              if (pointer && heapPointer(pointer, 12) === count) {
+                attributes.push([key, readIl2CppArray(pointer, Float32Array, width, 4_000_000)]);
+              }
+            }
+            const sections = [];
+            for (let index = 0; index < submeshes; index++) {
+              const array = memory.getSubmeshIndices(mesh, index, 1, 0);
+              const length = array ? heapPointer(array, 12) : 0;
+              if (!length || length % 3 || length > 12_000_000) continue;
+              const indices = readIl2CppArray(array, Uint32Array, 1, 12_000_000);
+              if (indices.every((value) => value < count)) sections.push({ index, indices });
+            }
+            meshes.set(mesh, sections.length ? { vertices, sections, ...Object.fromEntries(attributes) } : null);
+          }
+        }
+      }
+      if (!meshes.get(mesh)) {
+        skipped++;
+        continue;
+      }
+      const stock = memory.getRendererMaterials(meshRenderer, 0);
+      const slots = stock && heapPointer(stock, 12)
+        ? Array.from(readIl2CppArray(stock, Uint32Array, 1, 512), captureMaterial) : [];
+      memory.replayLocalToWorld(scratch, transform, 0);
+      const matrix = new Float32Array(memory.Vi.buffer, scratch, 16).slice();
+      if (!matrix.every(Number.isFinite)) {
+        skipped++;
+        continue;
+      }
+      nodes.push({ name: nameOf(object, 'Map mesh'), mesh, slots, matrix });
+    }
+    return { nodes, meshes, materials, textures, skipped };
+  } finally {
+    if (validUnityObject(probe)) memory.destroyNativeObject(heapPointer(probe, 8), 0, 0);
+    memory.jj(scratch);
   }
 }
 
@@ -2128,15 +2467,19 @@ const hooks = Object.freeze({
   sampleTransform,
   readGameUiState,
   readLoadedCounts,
+  readMapScene,
   supportsSpawnBatches: true,
   supportsSpawnAtPlayer: true,
   supportsNearbyTrafficSpawn: true,
   supportsForcedTrafficSpawn: true,
+  supportsRoadVehicleSpawn: true,
   spawnObject,
   spawnVehicle,
+  createPlayerFlight,
   prepareCustomVehicle,
   updateNewTrafficModels,
   supportsCustomSeatOffset: true,
+  supportsCustomTrafficHijack: true,
   supportsCustomWheels: true,
   supportsCustomWheelSteering: true,
   spawnPopulation,

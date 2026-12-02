@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           shader-loader
 // @name         Shader Loader
-// @version      0.1.0
+// @version      0.3.0
 // @apiVersion   1
 // @description  Loads shaderpacks from ZIP files. Use /shaders for controls.
 // ==/SunnyMod==
@@ -25,11 +25,9 @@ if (!activePack) {
 
 const locations = new WeakMap();
 const programs = new WeakMap();
-const observed = new Set();
 let enabled = false;
 let nativeSun;
-let nativeSunError;
-let ghosts;
+let unityHooks;
 
 function releaseNativeSun() {
   nativeSun?.dispose();
@@ -44,48 +42,35 @@ function setNativeSun() {
   const cx = Math.cos(tilt);
   const sy = Math.sin(heading);
   const cy = Math.cos(heading);
-  api.events.emit('ghosts-api:request', (value) => { ghosts = value; });
-  if (!ghosts?.createSunOverride) {
-    nativeSunError = 'Install Ghosts API 1.0.7 for native shadows.';
+  api.events.emit('unity-hook-api:request', (value) => { unityHooks = value; });
+  if (!unityHooks) api.events.emit('ghosts-api:request', (value) => { unityHooks = value; });
+  if (!unityHooks?.createSunOverride) {
     return false;
   }
   try {
-    nativeSun ||= ghosts.createSunOverride();
+    nativeSun ||= unityHooks.createSunOverride();
     nativeSun.write([cy * sx, sy * cx, -sy * sx, cy * cx]);
-    nativeSunError = null;
     return true;
-  } catch (err) {
+  } catch (error) {
     releaseNativeSun();
-    nativeSunError = err.message;
+    api.log(error);
     return false;
   }
 }
-let diagnostic = false;
-let muteSunShadows = false;
-const realtimeShadowInput = /^_(?:(?:Main|Additional)Lights?(?:WorldToShadow|Shadow\w*)|ScreenSpaceShadowmapTexture)$/i;
-const bakedShadowInput = /^(?:unity_(?:Dynamic)?Lightmaps?\w*|unity_ShadowMasks?\w*)$/i;
-const applied = new Map();
 let azimuth = activePack.azimuth;
 let elevation = activePack.elevation;
 let revision = 0;
 let direction;
 let rotateShadows = false;
 let shadowTransform;
+let stockSun;
 let shadowTarget;
 let shadowProgram;
 let liveGameContext;
 let liveGameProgram;
 let casterSnapshot;
-let targetReplacements = 0;
-let shadowTargetSize;
 let shadowFrame = 0;
 let shadowFramePending = false;
-let casterDraws = 0;
-let receiverDraws = 0;
-let receiverReadbacks = 0;
-let mirroredUploads = 0;
-let receiverWrites = 0;
-let shaderReceiverDraws = 0;
 let patchedReceiver;
 
 function updateDirection() {
@@ -99,7 +84,7 @@ function nextRevision() {
   restoreReceiver();
   revision++;
   if (!rotateShadows) shadowTransform = null;
-  applied.clear();
+  stockSun = null;
 }
 updateDirection();
 
@@ -120,10 +105,7 @@ gl.getUniformLocation = function (program, name) {
   if (!location || !isGame(this)) return location;
 
   const base = name.replace(/\[\d+\]$/, '');
-  if (realtimeShadowInput.test(base) || bakedShadowInput.test(base) || /^(?:_MainLight(?:Position|Color|WorldToShadow|ShadowmapTexture)|(?:unity_)?SpecCube\w*)$/i.test(base)) {
-    observed.add(base);
-  }
-  if (base === '_MainLightPosition' || base === '_MainLightColor' || base === '_MainLightShadowParams') {
+  if (base === '_MainLightPosition' || base === '_MainLightColor') {
     const entry = { name: base, location, stock: null, revision };
     locations.set(location, entry);
     if (!programs.has(program)) programs.set(program, []);
@@ -134,12 +116,9 @@ gl.getUniformLocation = function (program, name) {
 
 function sunsetValue(entry) {
   const [x, y, z, w] = entry.stock;
-  // URP stores main-light shadow strength in the first component.
-  if (entry.name === '_MainLightShadowParams') return muteSunShadows ? [0, y, z, w] : entry.stock;
   if (!enabled) return entry.stock;
   // URP packs the direction toward the sun with w=0 for directional lights.
   if (entry.name === '_MainLightPosition') return !nativeSun && w === 0 ? [...direction, w] : entry.stock;
-  if (diagnostic) return [0, Math.max(x, y, z, 1), 0, w];
   return [x, y * 0.54, z * 0.27, w];
 }
 
@@ -148,7 +127,7 @@ function upload(context, entry, stock) {
   entry.revision = revision;
   const value = sunsetValue(entry);
   uniform4fv.call(context, entry.location, value);
-  applied.set(entry.name, { stock, value });
+  if (entry.name === '_MainLightPosition') stockSun = stock;
 }
 
 gl.uniform4fv = function (location, values, offset = 0, length = 0) {
@@ -298,8 +277,7 @@ gl.useProgram = function (program) {
     atmosphereProgram = liveGameProgram = program;
     syncAtmosphere(this, program);
   }
-  if (capture?.context === this) capture.program = program;
-  if (this === lastTraceContext) shadowProgram = program;
+  if (this === shadowContext) shadowProgram = program;
   if (program && !rotateShadows && receiverPrograms.get(program)?.transform) {
     applyReceiverTransform(this, program, null);
   }
@@ -308,16 +286,10 @@ gl.useProgram = function (program) {
   }
 };
 
-// Keep the capture read-only and limit WebGL queries to the capture window.
-let capture;
-let lastCapture;
-let lastTraceContext;
-let lastInputs;
-let skipTest;
-const bindFramebuffer = gl.bindFramebuffer;
+let shadowContext;
 const deleteFramebuffer = gl.deleteFramebuffer;
 gl.deleteFramebuffer = function (framebuffer) {
-  if (this === lastTraceContext && framebuffer && framebuffer === shadowTarget) {
+  if (this === shadowContext && framebuffer && framebuffer === shadowTarget) {
     restoreReceiver();
     shadowTarget = null;
     casterSnapshot = null;
@@ -325,16 +297,6 @@ gl.deleteFramebuffer = function (framebuffer) {
   }
   return deleteFramebuffer.apply(this, arguments);
 };
-gl.bindFramebuffer = function (target, framebuffer) {
-  bindFramebuffer.apply(this, arguments);
-  if (capture?.context === this && target !== this.READ_FRAMEBUFFER) {
-    capture.framebuffer = framebuffer;
-  }
-  if (skipTest?.context === this && target !== this.READ_FRAMEBUFFER) {
-    skipTest.bound = framebuffer;
-  }
-};
-
 function attachmentType(context, slot) {
   const type = context.getFramebufferAttachmentParameter(
     context.DRAW_FRAMEBUFFER, slot, context.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE
@@ -344,223 +306,18 @@ function attachmentType(context, slot) {
   return 'none';
 }
 
-function recordDraw(context) {
-  if (!capture || !isGame(context)) return;
-  if (!capture.context) {
-    capture.context = context;
-    capture.framebuffer = context.getParameter(context.DRAW_FRAMEBUFFER_BINDING);
-    capture.program = context.getParameter(context.CURRENT_PROGRAM);
-  }
-  if (capture.context !== context) return;
-  const framebuffer = capture.framebuffer;
-  let pass = capture.passes.get(framebuffer);
-  if (!pass) {
-    const viewport = context.getParameter(context.VIEWPORT);
-    pass = {
-      framebuffer,
-      target: framebuffer ? 'offscreen' : 'screen',
-      depth: framebuffer ? attachmentType(context, context.DEPTH_ATTACHMENT) : 'default',
-      color: framebuffer ? attachmentType(context, context.COLOR_ATTACHMENT0) : 'default',
-      width: viewport[2],
-      height: viewport[3],
-      draws: 0,
-      programs: new Set(),
-      projections: new Set(),
-    };
-    capture.passes.set(framebuffer, pass);
-  }
-  pass.draws++;
-  const program = capture.program;
-  if (program && !pass.programs.has(program)) {
-    pass.programs.add(program);
-    if (!capture.inputs.has(program)) capture.inputs.set(program, inspectProgram(context, program));
-    const caster = framebuffer && pass.depth === 'texture' && pass.width === 2048 && pass.height === 2048;
-    const pattern = caster ? /^(?:hlslcc_mtx4x4)?unity_MatrixVP(?:\[0\])?$/i : /MainLightWorldToShadow/i;
-    const values = inspectProjection(context, program, pattern);
-    if (values.length) pass.projections.add(values.join('\n'));
-  }
-}
-
-function inspectProgram(context, program) {
-  const inputs = [];
-  const blockCount = context.getProgramParameter(program, context.ACTIVE_UNIFORM_BLOCKS);
-  const uniformCount = context.getProgramParameter(program, context.ACTIVE_UNIFORMS);
-  for (let i = 0; i < uniformCount; i++) {
-    const uniform = context.getActiveUniform(program, i);
-    if (uniform && (uniform.type === context.FLOAT_MAT4 || uniform.type === context.SAMPLER_2D_SHADOW ||
-        /shadow|lightdirection|matrixv|projection/i.test(uniform.name))) inputs.push(uniform.name);
-  }
-  for (let i = 0; i < blockCount; i++) {
-    inputs.push('block ' + context.getActiveUniformBlockName(program, i));
-  }
-  return inputs;
-}
-
-function inspectProjectionBlock(context, program, index, blockIndex, uniform) {
-  const name = context.getActiveUniformBlockName(program, blockIndex);
-  const binding = context.getActiveUniformBlockParameter(
-    program, blockIndex, context.UNIFORM_BLOCK_BINDING
-  );
-  const [offset] = context.getActiveUniforms(program, [index], context.UNIFORM_OFFSET);
-  const [arrayStride] = context.getActiveUniforms(program, [index], context.UNIFORM_ARRAY_STRIDE);
-  const buffer = context.getIndexedParameter(context.UNIFORM_BUFFER_BINDING, binding);
-  const label = uniform.name + ' · block ' + name + ' · offset ' + offset + ' · stride ' + arrayStride;
-  if (!buffer || uniform.type !== context.FLOAT_VEC4 || uniform.size < 4 || offset < 0 || arrayStride < 16) {
-    return label + '\nNo readable vec4 array binding';
-  }
-
-  const start = context.getIndexedParameter(context.UNIFORM_BUFFER_START, binding);
-  const range = context.getIndexedParameter(context.UNIFORM_BUFFER_SIZE, binding);
-  const byteLength = 3 * arrayStride + 16;
-  const previous = context.getParameter(context.COPY_READ_BUFFER_BINDING);
-  const values = new Float32Array(byteLength / 4);
-  try {
-    context.bindBuffer(context.COPY_READ_BUFFER, buffer);
-    const size = context.getBufferParameter(context.COPY_READ_BUFFER, context.BUFFER_SIZE);
-    if (offset + byteLength > (range || size) || start + offset + byteLength > size) {
-      return label + '\nProjection exceeds the bound buffer range';
-    }
-    context.getBufferSubData(context.COPY_READ_BUFFER, start + offset, values);
-  } finally {
-    context.bindBuffer(context.COPY_READ_BUFFER, previous);
-  }
-
-  const rows = Array.from({ length: 4 }, (_, row) => {
-    const start = row * arrayStride / 4;
-    return Array.from(values.subarray(start, start + 4), (value) => value.toFixed(4)).join(', ');
-  });
-  return label + ' · ' + uniform.size + ' vec4s\n' + rows.join('\n');
-}
-
-function inspectProjection(context, program, pattern) {
-  const result = [];
-  const uniformCount = context.getProgramParameter(program, context.ACTIVE_UNIFORMS);
-  for (let i = 0; i < uniformCount; i++) {
-    const uniform = context.getActiveUniform(program, i);
-    if (!uniform || !pattern.test(uniform.name)) continue;
-    const [blockIndex] = context.getActiveUniforms(program, [i], context.UNIFORM_BLOCK_INDEX);
-    if (blockIndex >= 0 && blockIndex !== 0xffffffff) {
-      result.push(inspectProjectionBlock(context, program, i, blockIndex, uniform));
-      continue;
-    }
-    const base = uniform.name.replace(/\[0\]$/, '');
-    const rows = [];
-    for (let j = 0; j < Math.min(uniform.size, 4); j++) {
-      const name = uniform.name === base ? base : base + '[' + j + ']';
-      const location = getLocation.call(context, program, name);
-      if (!location) continue;
-      const value = context.getUniform(program, location);
-      if (value) rows.push(Array.from(value, (number) => number.toFixed(4)).join(', '));
-    }
-    result.push(uniform.name + ' · ' + (uniform.type === context.FLOAT_MAT4 ? 'mat4' : 'type 0x' + uniform.type.toString(16)) +
-      ' × ' + uniform.size + '\n' + (rows.join('\n') || 'No readable values at first draw'));
-  }
-  return result;
-}
-
 for (const method of ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements']) {
   const draw = gl[method];
   if (typeof draw !== 'function') continue;
   gl[method] = function () {
-    if (skipTest?.context === this && skipTest.bound === skipTest.target &&
-        performance.now() < skipTest.until) return;
-    if (capture) recordDraw(this);
-    if (this === lastTraceContext) {
-      if (rotateShadows && !capture) return drawWithProjection(this, draw, arguments);
+    if (this === shadowContext) {
+      if (rotateShadows) return drawWithProjection(this, draw, arguments);
       if (shadowProgram && receiverPrograms.get(shadowProgram)?.transform) {
         applyReceiverTransform(this, shadowProgram, null);
       }
     }
     return draw.apply(this, arguments);
   };
-}
-
-let traceReport;
-
-function showTraceReport(passes) {
-  traceReport?.remove();
-  const dialog = document.createElement('dialog');
-  traceReport = dialog;
-  dialog.setAttribute('aria-label', 'Shadow trace results');
-  dialog.style.cssText = 'max-width:95vw;max-height:85vh;overflow:auto;box-sizing:border-box;';
-
-  const close = document.createElement('button');
-  close.type = 'button';
-  close.textContent = 'Close';
-  close.addEventListener('click', () => dialog.close());
-  dialog.append(close);
-
-  const report = document.createElement('pre');
-  const row = (cells) => cells.map((cell, i) => String(cell).padEnd([4, 12, 13, 14, 14, 8][i])).join('');
-  report.textContent = passes.length
-    ? [
-      'Shadow trace · ' + passes.length + ' render targets',
-      '* Offscreen depth texture with no colour attachment',
-      '',
-      row(['#', 'Target', 'Viewport', 'Depth', 'Colour', 'Draws']),
-      ...passes.map((pass, index) => {
-        const candidate = pass.target === 'offscreen' && pass.depth === 'texture' && pass.color === 'none';
-        return row([
-          (index + 1) + (candidate ? '*' : ''), pass.target, pass.width + '×' + pass.height,
-          pass.depth, pass.color, pass.draws,
-        ]);
-      }),
-    ].join('\n')
-    : 'No Unity canvas draws captured.';
-  if (passes[0]?.depth === 'texture') {
-    const casterPrograms = passes[0].programs;
-    const namesFor = (programs) => [...new Set([...programs].flatMap((program) => lastInputs.get(program)))].sort();
-    const casterInputs = namesFor(casterPrograms);
-    const scenePrograms = new Set(passes.slice(1).flatMap((pass) => [...pass.programs]));
-    const possibleReaders = namesFor(scenePrograms).filter((name) => /shadow/i.test(name));
-    report.textContent += '\n\nTarget 1 shader inputs (' + casterPrograms.size + ' programs)\n' +
-      (casterInputs.join('\n') || 'None found') + '\n\nShadow-named inputs on other targets\n' +
-      (possibleReaders.join('\n') || 'None found');
-    const casterMatrices = [...passes[0].projections];
-    const receiverMatrices = [...new Set(passes.slice(1).flatMap((pass) => [...pass.projections]))];
-    report.textContent += '\n\nTarget 1 projection samples\n' +
-      (casterMatrices.join('\n\n') || 'None found') + '\n\nScene shadow projection samples\n' +
-      (receiverMatrices.join('\n\n') || 'None found');
-  }
-  dialog.append(report);
-  dialog.addEventListener('close', () => dialog.remove(), { once: true });
-  document.body.append(dialog);
-  dialog.showModal();
-}
-
-function traceShadows(args) {
-  if (args.length === 1) {
-    if (capture) return 'Shadow trace is already running.';
-    if (skipTest) return 'Wait for the shadow skip test to finish.';
-    restoreReceiver();
-    lastCapture = null;
-    shadowTarget = null;
-    shadowTransform = null;
-    casterSnapshot = null;
-    capture = { context: null, framebuffer: null, program: null, passes: new Map(), inputs: new Map() };
-    setTimeout(() => {
-      lastCapture = [...capture.passes.values()];
-      lastTraceContext = capture.context;
-      lastInputs = capture.inputs;
-      capture = null;
-      showTraceReport(lastCapture);
-    }, 3000);
-    return 'Tracing for 3 seconds. Keep hovering until the report opens.';
-  }
-  if (args[1] !== 'show' || args.length > 3) {
-    return { error: 'Usage: /sunset trace | /sunset trace show [target number]' };
-  }
-  if (capture) return 'Shadow trace is still running.';
-  if (!lastCapture) return 'Run /sunset trace first.';
-  if (!lastCapture.length) return 'No Unity canvas draws captured.';
-  if (args.length === 2) {
-    showTraceReport(lastCapture);
-    return;
-  }
-  const pass = lastCapture[Number(args[2]) - 1];
-  if (!pass) return { error: 'Choose a target from 1 to ' + lastCapture.length + '.' };
-  return 'Target ' + args[2] + ' · ' + pass.target + ' · ' + pass.width + '×' + pass.height +
-    ' viewport · depth ' + pass.depth + ' · colour ' + pass.color + ' · ' + pass.draws + ' draws';
 }
 
 const projectionPrograms = new WeakMap();
@@ -608,7 +365,6 @@ function mirrorShadowUpload(snapshot, destination, source, sourceOffset = 0, len
   into.set(from, overlapStart - snapshot.offset);
   snapshot.transform = null;
   snapshot.frame = shadowFrame;
-  mirroredUploads++;
   return true;
 }
 
@@ -621,7 +377,7 @@ for (const method of ['bufferData', 'bufferSubData', 'copyBufferSubData']) {
           (method === 'copyBufferSubData' && arguments[0] === this.COPY_READ_BUFFER)) restoreReceiver();
     }
     const result = write.apply(this, arguments);
-    if (rotateShadows && this === lastTraceContext) {
+    if (rotateShadows && this === shadowContext) {
       const target = arguments[method === 'copyBufferSubData' ? 1 : 0];
       if (target === this.UNIFORM_BUFFER || target === this.COPY_WRITE_BUFFER) {
         const binding = target === this.UNIFORM_BUFFER ? this.UNIFORM_BUFFER_BINDING : this.COPY_WRITE_BUFFER_BINDING;
@@ -709,7 +465,7 @@ function projectionLayout(context, program) {
 
 function drawWithProjection(context, draw, args) {
   const program = shadowProgram;
-  if (!program || capture) {
+  if (!program) {
     restoreReceiver();
     return draw.apply(context, args);
   }
@@ -718,18 +474,15 @@ function drawWithProjection(context, draw, args) {
   if (caster?.every(Boolean)) {
     const bound = context.getParameter(context.DRAW_FRAMEBUFFER_BINDING);
     if (!shadowTarget && bound &&
-        ((lightDirection && shadowBias) || lastCapture?.[0]?.programs.has(program)) &&
+        lightDirection && shadowBias &&
         attachmentType(context, context.DEPTH_ATTACHMENT) === 'texture') {
-      const viewport = context.getParameter(context.VIEWPORT);
       shadowTarget = bound;
-      shadowTargetSize = viewport[2] + '×' + viewport[3];
-      targetReplacements++;
     }
     drawingShadow = !!shadowTarget && bound === shadowTarget;
   }
   if (drawingShadow) {
     restoreReceiver();
-    const sun = applied.get('_MainLightPosition')?.stock;
+    const sun = stockSun;
     if (!sun || sun[3] !== 0) return draw.apply(context, args);
     const stock = Float32Array.from(caster.flatMap((location) => Array.from(context.getUniform(program, location))));
     if (!casterSnapshot || !stock.every((value, i) => value === casterSnapshot.stock[i]) ||
@@ -739,7 +492,6 @@ function drawWithProjection(context, draw, args) {
       casterSnapshot = { stock, sun, transform, changed: rotateProjection(stock, transform) };
     }
     shadowTransform = casterSnapshot.transform;
-    casterDraws++;
     const changed = casterSnapshot.changed;
     const write = (values) => caster.forEach((location, column) =>
       uniform4fv.call(context, location, values.subarray(column * 4, column * 4 + 4)));
@@ -752,10 +504,6 @@ function drawWithProjection(context, draw, args) {
   }
   if (receiver !== undefined && applyReceiverTransform(context, program, shadowTransform || null)) {
     restoreReceiver();
-    if (shadowTransform) {
-      shaderReceiverDraws++;
-      receiverDraws++;
-    }
     return draw.apply(context, args);
   }
   if (receiver === undefined || !shadowTransform) {
@@ -774,7 +522,6 @@ function drawWithProjection(context, draw, args) {
   }
   if (patchedReceiver?.buffer === buffer && patchedReceiver.offset === offset &&
       patchedReceiver.snapshot.transform === shadowTransform) {
-    receiverDraws++;
     return draw.apply(context, args);
   }
   restoreReceiver();
@@ -797,7 +544,6 @@ function drawWithProjection(context, draw, args) {
       }
       const stock = new Float32Array(80);
       context.getBufferSubData(targetType, offset, stock);
-      receiverReadbacks++;
       snapshot = { frame: shadowFrame, offset, stock };
       receiverSnapshots.set(buffer, snapshot);
     }
@@ -807,86 +553,17 @@ function drawWithProjection(context, draw, args) {
     }
     bufferSubData.call(context, targetType, offset, snapshot.changed);
     patchedReceiver = { context, buffer, offset, snapshot };
-    receiverWrites++;
   } finally {
     context.bindBuffer(targetType, previous);
   }
-  receiverDraws++;
   return draw.apply(context, args);
 }
 
-function skipShadowTarget() {
-  if (capture) return { error: 'Wait for the shadow trace to finish.' };
-  if (skipTest) return { error: 'The shadow skip test is already running.' };
-  const pass = lastCapture?.[0];
-  if (!pass?.framebuffer || pass.depth !== 'texture' ||
-      pass.width !== 2048 || pass.height !== 2048 ||
-      lastTraceContext.isContextLost() || !lastTraceContext.isFramebuffer(pass.framebuffer)) {
-    return { error: 'Run /sunset trace first. Target 1 must be a live 2048×2048 offscreen depth texture target.' };
-  }
-  skipTest = {
-    context: lastTraceContext,
-    target: pass.framebuffer,
-    bound: lastTraceContext.getParameter(lastTraceContext.DRAW_FRAMEBUFFER_BINDING),
-    until: performance.now() + 2000,
-  };
-  setTimeout(() => { skipTest = null; }, 2000);
-  return 'Skipping target 1 draws for 2 seconds. Watch the helicopter and building shadows.';
-}
-
 api.commands.register('sunset', (args) => {
-  if (!args.length || args[0] === 'status') {
-    const state = enabled ? 'on (' + azimuth + '° azimuth, ' + elevation + '° elevation)' : 'off';
-    return 'Sunset ' + state + (diagnostic ? ' (green test)' : '') + '. Shader inputs seen: ' +
-      ([...observed].join(', ') || 'none yet') + '.';
-  }
-  if (args.length === 1 && args[0] === 'projection') {
-    if (nativeSun) return 'Projection native · Unity Sun rotation applied.';
-    if (!rotateShadows && nativeSunError) return 'Native sun unavailable · ' + nativeSunError;
-    const target = shadowTarget && lastTraceContext?.isFramebuffer(shadowTarget) ? 'live' + (shadowTargetSize ? ' ' + shadowTargetSize : '') : 'waiting for shadow target';
-    return 'Projection ' + (rotateShadows ? 'on' : 'off') + ' · target ' + target + ' · replacements ' + targetReplacements +
-      ' · caster draws ' + casterDraws + ' · receiver draws ' + receiverDraws + ' · shader draws ' + shaderReceiverDraws + ' · writes ' + receiverWrites + ' · readbacks ' + receiverReadbacks + ' · mirrored ' + mirroredUploads;
-  }
-  if (args.length === 1 && args[0] === 'skip') return skipShadowTarget();
-  if (args[0] === 'trace') return traceShadows(args);
-  if (args[0] === 'shadows') {
-    if (args.length === 2 && ['off', 'on'].includes(args[1])) {
-      muteSunShadows = args[1] === 'off';
-      nextRevision();
-      return 'Main-light shadow override ' + (muteSunShadows ? 'requested' : 'cleared') +
-        '. Run /sunset shadows to check the upload.';
-    }
-    if (args.length !== 1) return { error: 'Usage: /sunset shadows [off | on]' };
-
-    const names = [...observed];
-    const realtime = names.filter((name) => realtimeShadowInput.test(name)).join(', ') || 'none seen';
-    const baked = names.filter((name) => bakedShadowInput.test(name)).join(', ') || 'none seen';
-    const strength = applied.get('_MainLightShadowParams');
-    const upload = strength
-      ? strength.stock[0].toFixed(2) + ' → ' + strength.value[0].toFixed(2)
-      : 'no upload seen';
-    return 'Live inputs: ' + realtime + ' · Lightmap inputs: ' + baked +
-      ' · Sun shadow strength: ' + upload + (muteSunShadows ? ' (override requested)' : '');
-  }
-  if (args.length === 1 && args[0] === 'values') {
-    const format = (values) => values.map((value) => Number(value.toFixed(3))).join(', ');
-    return [...applied].map(([name, { stock, value }]) =>
-      name + ' [' + format(stock) + '] → [' + format(value) + ']'
-    ).join(' · ') || 'No tracked light values uploaded yet.';
-  }
-  if (args.length === 1 && args[0] === 'test') {
-    releaseNativeSun();
-    rotateShadows = false;
-    enabled = diagnostic = true;
-    nextRevision();
-    return 'Green light test on. Use /sunset values after a frame.';
-  }
   if (args.length === 1 && (args[0] === 'on' || args[0] === 'off')) {
     releaseNativeSun();
     enabled = args[0] === 'on';
     rotateShadows = false;
-    if (!enabled) muteSunShadows = false;
-    diagnostic = false;
     nextRevision();
     return 'Sunset ' + args[0] + '.';
   }
@@ -898,31 +575,21 @@ api.commands.register('sunset', (args) => {
       azimuth = heading;
       elevation = pitch;
       enabled = true;
-      diagnostic = false;
       restoreReceiver();
       shadowTransform = null;
       casterSnapshot = null;
-      targetReplacements = casterDraws = receiverDraws = shaderReceiverDraws = receiverWrites = receiverReadbacks = mirroredUploads = 0;
       shadowFrame++;
       const usingNativeSun = setNativeSun();
-      const pass = lastCapture?.[0];
-      const canTrace = !!(pass?.depth === 'texture' && pass.width === 2048 && pass.height === 2048 &&
-        pass.framebuffer && lastTraceContext && !lastTraceContext.isContextLost());
-      rotateShadows = !usingNativeSun && !!(canTrace || liveGameContext);
-      if (rotateShadows && !canTrace) lastTraceContext = liveGameContext;
-      if (!shadowTarget || !lastTraceContext?.isFramebuffer(shadowTarget)) {
-        shadowTarget = rotateShadows && canTrace && lastTraceContext.isFramebuffer(pass.framebuffer) ? pass.framebuffer : null;
-        shadowTargetSize = shadowTarget ? pass.width + '×' + pass.height : null;
-      }
-      shadowProgram = rotateShadows ? lastTraceContext.getParameter(lastTraceContext.CURRENT_PROGRAM) : null;
+      rotateShadows = !usingNativeSun && !!liveGameContext;
+      if (rotateShadows) shadowContext = liveGameContext;
+      shadowProgram = rotateShadows ? liveGameProgram : null;
       updateDirection();
       return 'Sunset angle: ' + azimuth + '° azimuth, ' + elevation + '° elevation. ' +
-        (usingNativeSun ? 'Native Unity sun on.' : nativeSunError + ' ' +
-          (rotateShadows ? 'Using the experimental shader projection.' : 'Run /sunset trace for the shader fallback.'));
+        (usingNativeSun ? 'Native Unity sun on.' : rotateShadows ? 'Shader projection on.' : 'Lighting only.');
     }
   }
-  return { error: 'Usage: /sunset on | off | test | status | values | projection | trace | skip | shadows [off | on] | angle <azimuth 0–360> <elevation 0–90>' };
-}, 'test a warm directional light on the game shaders');
+  return { error: 'Usage: /sunset on | off | angle <azimuth 0–360> <elevation 0–90>' };
+}, 'adjust the warm light and sun angle');
 
 // The standalone pack presents its final colour pass on a separate canvas so
 // Unity retains ownership of its WebGL state and render targets.
@@ -1092,7 +759,7 @@ api.commands.register('shaders', async (args) => {
       releaseNativeSun();
       coolAmbient = distanceHaze = false;
       updateAtmosphere();
-      enabled = diagnostic = rotateShadows = muteSunShadows = false;
+      enabled = rotateShadows = false;
       nextRevision();
     }
     return command === 'off' ? 'Sunset effects off.' : 'FXAA off.';
@@ -1129,7 +796,7 @@ function enableDefaultShadows() {
     return;
   }
   if (!liveGameContext) return;
-  lastTraceContext = liveGameContext;
+  shadowContext = liveGameContext;
   shadowProgram = liveGameProgram;
   rotateShadows = true;
 }
@@ -1137,7 +804,6 @@ function enableDefaultShadows() {
 function startPackDefaults() {
   const defaults = activePack.defaults;
   enabled = defaults.lighting;
-  diagnostic = false;
   coolAmbient = defaults.ambient;
   distanceHaze = defaults.haze;
   azimuth = activePack.azimuth;

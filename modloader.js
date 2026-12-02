@@ -63,6 +63,7 @@
   const actions = {};
   const codes = () => Object.keys(actions).map((a) => bindings[a]);
   let capturing = false, syncQueued = false;
+  let catalogPanel;
 
   const syncKeys = () => {
     const swallow = [];
@@ -76,6 +77,7 @@
     Promise.resolve().then(() => { syncQueued = false; syncKeys(); });
   };
   const dispatch = (type, e) => {
+    if (catalogPanel) return;
     for (const a of Object.keys(actions)) {
       if (bindings[a] !== e.code) continue;
       const fn = type === 'down' ? actions[a].onDown : actions[a].onUp;
@@ -193,6 +195,7 @@
 
   // Keys the app swallowed so the game never sees them (the "/" opener, swallowed actions, typing)
   host.onKey((ev) => {
+    if (catalogPanel) return;
     if (capturing) return boxKey(ev);
     if (flags.has('commands') && ev.key === '/' && !ev.control && !ev.meta && !ev.alt) return openBox();
     dispatch('down', { code: ev.code, key: ev.key, repeat: false, ctrlKey: !!ev.control, metaKey: !!ev.meta,
@@ -271,7 +274,7 @@
     }),
     ...(id === 'replay-probe' && { replays: (action, data) => host.invoke('speedrun:replays', action, data) }),
     ...(id === 'speedrun' && { exportRun: (run) => host.invoke('speedrun:export', run) }),
-    ui: { message: show, chat: showChat, prompt: openPrompt },
+    ui: { message: show, chat: showChat, prompt: openPrompt, isCapturing: () => capturing || Boolean(catalogPanel) },
     log: (...a) => console.log('[mod:' + id + ']', ...a),
   });
 
@@ -301,23 +304,131 @@
     saveKeys(); syncKeys();
     return first + ' = ' + r.name;
   }, 'rebind a key');
-  core('mods', async (args) => {
+  // This listener precedes installed mods that lock the pointer on window mousedown.
+  window.addEventListener('mousedown', (event) => {
+    if (catalogPanel?.contains(event.target)) event.stopImmediatePropagation();
+  }, true);
+  function keepCatalogMouseFree() {
+    if (catalogPanel && document.pointerLockElement) document.exitPointerLock();
+  }
+  document.addEventListener('pointerlockchange', keepCatalogMouseFree);
+
+  function openModCatalog() {
+    if (catalogPanel) return;
+
+    const panel = document.createElement('dialog');
+    catalogPanel = panel;
+    panel.setAttribute('aria-labelledby', 'sunny-mod-catalog-title');
+    panel.style.cssText = 'color-scheme:light;width:min(480px,calc(100vw - 48px));' +
+      'max-height:calc(100vh - 48px);padding:16px;box-sizing:border-box;' +
+      'border:1px solid GrayText;border-radius:4px;background:#fff;color:#181818;' +
+      'font:13px/1.45 system-ui,sans-serif;';
+    const header = document.createElement('div');
+    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px';
+    const title = document.createElement('strong');
+    title.id = 'sunny-mod-catalog-title';
+    title.textContent = 'Mod downloads';
+    const close = document.createElement('button');
+    close.textContent = 'Close';
+    close.onclick = () => panel.close();
+    panel.addEventListener('close', () => {
+      catalogPanel = null;
+      panel.remove();
+    }, { once: true });
+    header.append(title, close);
+    const status = document.createElement('div');
+    status.style.cssText = 'margin-top:8px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere';
+    status.setAttribute('role', 'status');
+    const rows = document.createElement('div');
+    rows.style.cssText = 'margin-top:8px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace';
+    panel.append(header, status, rows);
+    panel.addEventListener('keydown', (event) => event.stopPropagation());
+    panel.addEventListener('keyup', (event) => event.stopPropagation());
+    document.body.append(panel);
+    panel.showModal();
+    keepCatalogMouseFree();
+    close.focus();
+
+    let busy = false;
+    async function refresh(message = 'Loading mod catalog…') {
+      status.textContent = message;
+      const result = await host.invoke('mods:catalog', 'list');
+      if (result?.error || !Array.isArray(result?.mods)) {
+        status.textContent = result?.error || 'Mod downloads are unavailable.';
+        const retry = document.createElement('button');
+        retry.textContent = 'Retry';
+        retry.onclick = () => void refresh();
+        rows.replaceChildren(retry);
+        return;
+      }
+      status.textContent = message === 'Loading mod catalog…' ? '' : message;
+      rows.replaceChildren();
+      for (const mod of result.mods) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;' +
+          'align-items:center;min-height:25px;';
+        const label = document.createElement('span');
+        label.textContent = mod.name + '  ' + (mod.status === 'update' && mod.installedVersion !== mod.version
+          ? mod.installedVersion + ' → ' + mod.version : mod.installedVersion || mod.version);
+        if (mod.description) label.title = mod.description;
+        const canInstall = mod.status === 'available' || mod.status === 'update';
+        const action = document.createElement(canInstall ? 'button' : 'span');
+        action.textContent = {
+          available: 'Download', update: 'Update', current: 'Installed', newer: 'Newer locally', local: 'Local copy',
+        }[mod.status];
+        if (!canInstall) action.style.color = 'GrayText';
+        if (canInstall) action.onclick = async () => {
+          if (busy) return;
+          busy = true;
+          action.disabled = true;
+          status.textContent = 'Downloading ' + mod.name + '…';
+          try {
+            const result = await host.invoke('mods:catalog', 'install', mod.id);
+            if (result?.error) {
+              status.textContent = result.error;
+              action.disabled = false;
+              return;
+            }
+            await refresh(result?.installed?.length
+              ? 'Download complete. Restart the wrapper to apply changes.'
+              : 'Already up to date.');
+          } catch (error) {
+            status.textContent = error.message;
+            action.disabled = false;
+          } finally {
+            busy = false;
+          }
+        };
+        row.append(label, action);
+        rows.append(row);
+      }
+    }
+    void refresh().catch((error) => { status.textContent = error.message; });
+  }
+
+  const manageMods = async (args) => {
     const sub = (args[0] || '').toLowerCase();
     if (!sub || sub === 'list') {
       return S.mods.map((m) => m.id + (m.enabled ? '' : ' (off' + (m.reason && m.reason !== 'disabled' ? ': ' + m.reason : '') + ')')).join(' · ') || 'no mods';
+    }
+    if (sub === 'download' && args.length === 1) {
+      openModCatalog();
+      return;
     }
     if (sub === 'folder' && args.length === 1) {
       const result = await host.invoke('mods:folder');
       return result?.error ? result : 'Opened the mods folder';
     }
-    if ((sub === 'enable' || sub === 'disable') && args[1]) {
+    if ((sub === 'enable' || sub === 'disable') && args.length === 2) {
       const m = S.mods.find((x) => x.id === args[1]);
       if (!m) return { error: 'no mod called ' + args[1] };
       host.send('mods:config', { id: m.id, enabled: sub === 'enable' });
       return m.id + ' ' + sub + 'd - restart to apply';
     }
-    return { error: 'usage: /mods [list | folder | enable <id> | disable <id>]' };
-  }, 'list, open the folder, enable or disable mods');
+    return { error: 'usage: /mods [list | download | folder | enable <id> | disable <id>]' };
+  };
+  core('mods', manageMods, 'list, download, enable, or disable mods');
+  core('mod', manageMods, 'alias for /mods');
 
   setRoomReset(null);
 })();

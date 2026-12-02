@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           ui-customization
 // @name         UI Customization
-// @version      0.16.1
+// @version      0.16.3
 // @apiVersion   1
 // @dependencies unity-hook-api
 // @replaces     banner-layout
@@ -615,23 +615,30 @@ function updateRaceLabels() {
       ? hooks.readHudLabel(element, label.panel, hideStockObject)
       : releaseRaceColors ? hooks.readHudRaceText(element) : '';
     const extra = Object.hasOwn(EXTRA_LABEL_SIZES, element);
-    const rect = extra && value ? promptTracker?.bounds?.(element) : null;
+    const nativeBannerBounds = label.panel === 'objective';
+    const rect = (extra || nativeBannerBounds) && value ? promptTracker?.bounds?.(element) : null;
     const leftAligned = extra && LEFT_ALIGNED_LABELS.has(element);
     const rightAligned = extra && RIGHT_ALIGNED_LABELS.has(element);
     if (extra && (!rect || !canvas.width || !canvas.height)) value = '';
     if (extra && value) value = value.replace(/<\/?(?:color|size|b|i)(?:=[^>]+)?>/gi, '');
     const tracksPrompt = label.panel === 'prompt';
-    const trackedElement = element === 'promptKey' ? 'promptCap' : element;
     const tracksTip = label.panel === 'hint';
-    const sampledPose = (tracksPrompt || tracksTip) && value ? promptTracker?.sample(trackedElement) : null;
+    const sampledPose = (tracksPrompt || tracksTip) && value ? promptTracker?.sample(element) : null;
     const tipTextBounds = tracksTip && sampledPose ? promptTracker.bounds?.(element) : null;
     const nativeY = tipTextBounds ? (tipTextBounds[1] + tipTextBounds[3]) / 2 : sampledPose?.y;
     const pose = sampledPose && nativeY > 0 && nativeY < canvas?.height
       ? { ...sampledPose, y: nativeY } : null;
-    const center = label.centerPrompt && pose ? promptTracker.sample('prompt') : null;
-    const screenX = pose ? (center?.x ?? pose.x) / canvas.width : 0;
-    const screenY = pose ? pose.y / canvas.height : 0;
-    if (tracksPrompt && !(screenX > 0 && screenX < 1 && screenY > 0 && screenY < 1)) value = '';
+    const panelRect = tracksPrompt && value ? promptTracker?.bounds?.('prompt') : null;
+    const keyRect = tracksPrompt && value && !label.centerPrompt ? promptTracker?.bounds?.('promptCap') : null;
+    const key = element === 'promptKey';
+    const keyWidth = keyRect ? keyRect[2] - keyRect[0] : 0;
+    const actionLeft = keyRect && panelRect ? Math.min(panelRect[2], keyRect[2] + keyWidth * 0.22) : panelRect?.[0];
+    const promptX = key && keyRect ? (keyRect[0] + keyRect[2]) / 2
+      : panelRect ? (actionLeft + panelRect[2]) / 2 : 0;
+    const promptY = key && keyRect ? (keyRect[1] + keyRect[3]) / 2
+      : panelRect ? (panelRect[1] + panelRect[3]) / 2 : 0;
+    if (tracksPrompt && !(panelRect && (label.centerPrompt || keyRect) &&
+        promptX > 0 && promptX < canvas.width && promptY > 0 && promptY < canvas.height)) value = '';
     if (label.panel && value) {
       if (!label.stock?.isLive()) {
         label.stock?.dispose();
@@ -659,6 +666,7 @@ function updateRaceLabels() {
           webkitTextStroke: label.outline ? '0.065em #101725' : '0',
           paintOrder: 'stroke fill',
         });
+        node.setAttribute('data-ui-customization-overlay', '');
         document.body.append(node);
         label.node = node;
       }
@@ -669,13 +677,19 @@ function updateRaceLabels() {
       node.hidden = false;
       if (node.textContent !== value) node.textContent = value;
       node.style.color = label.color || label.stockColor || '#FFFFFF';
-      node.style.left = bounds.left + (pose && tracksPrompt ? bounds.width * screenX
+      node.style.left = bounds.left + (tracksPrompt ? bounds.width * promptX / canvas.width
         : bounds.width / 2 + x * bounds.height + label.offset[0] * scale) + 'px';
-      node.style.top = bounds.top + (pose ? bounds.height * (1 - screenY)
+      node.style.top = bounds.top + (tracksPrompt ? bounds.height * (1 - promptY / canvas.height)
+        : pose ? bounds.height * (1 - pose.y / canvas.height)
         : bounds.height * y - label.offset[1] * scale) + 'px';
       node.style.fontSize = bounds.height * size * (pose?.scale ?? 1) + 'px';
       node.style.maxWidth = bounds.height * maxWidth + 'px';
-      if (extra) {
+      if (tracksPrompt && !key) {
+        node.style.maxWidth = (panelRect[2] - actionLeft) * bounds.width / canvas.width + 'px';
+        node.style.overflow = 'hidden';
+        node.style.textOverflow = 'ellipsis';
+      }
+      if (rect && canvas.width && canvas.height) {
         const anchor = leftAligned ? rect[0] : rightAligned ? rect[2] : (rect[0] + rect[2]) / 2;
         node.style.left = bounds.left + anchor * bounds.width / canvas.width + 'px';
         node.style.top = bounds.top + (1 - (rect[1] + rect[3]) / (2 * canvas.height)) * bounds.height + 'px';
@@ -774,6 +788,7 @@ function updateKeyStripFonts() {
             webkitTextStroke: style.outline ? '0.065em currentColor' : '0',
             paintOrder: 'stroke fill',
           });
+          node.setAttribute('data-ui-customization-overlay', '');
           document.body.append(node);
           item = { panel, node, tint, keycap };
           keyStripNodes.set(pointer, item);
@@ -869,6 +884,7 @@ function updatePopupLabels() {
             webkitTextStroke: settings.outline ? '0.065em #101725' : '0',
             paintOrder: 'stroke fill',
           });
+          node.setAttribute('data-ui-customization-overlay', '');
           document.body.append(node);
           entry.node = node;
         }
@@ -1123,7 +1139,8 @@ if (webgl) {
     const draw = webgl[method];
     if (typeof draw !== 'function') continue;
     webgl[method] = function () {
-      if ((blurEnabled || hasPanelBlur) && !blurFramePending && this.canvas.id === 'unity-canvas') {
+      if ((blurEnabled || hasPanelBlur) && !blurFramePending && this.canvas.id === 'unity-canvas' &&
+          !document.documentElement.hasAttribute('data-cinematic-hide-hud')) {
         if (!blurSawGameDraw) {
           blurSawGameDraw = true;
           blurStatus = 'game draws seen, waiting for a HUD shader';
@@ -1471,7 +1488,7 @@ for (const [command, file] of [
   'check ' + file + ' settings');
 }
 
-if (blurEnabled || hasPanelBlur || popupSettings.size || [...raceLabels.values()].some((label) => ['prompt', 'hint'].includes(label.panel) || Object.hasOwn(EXTRA_LABELS, label.panel))) {
+if (blurEnabled || hasPanelBlur || popupSettings.size || [...raceLabels.values()].some((label) => ['prompt', 'hint', 'objective'].includes(label.panel) || Object.hasOwn(EXTRA_LABELS, label.panel))) {
   hooks.onAttached(() => {
     promptTracker = (hooks.createHudGeometryTracker ?? hooks.createHudPromptTracker)();
     startRaceSync();

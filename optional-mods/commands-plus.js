@@ -1,10 +1,10 @@
 // ==SunnyMod==
 // @id           commands-plus
 // @name         Commands+
-// @version      0.4.2
+// @version      0.5.1
 // @apiVersion   1
 // @dependencies unity-hook-api
-// @description  Spawn vehicles, pedestrians, traffic, and props with /spawn.
+// @description  Spawn vehicles, pedestrians, traffic, and props with /spawn. Fly with /fly.
 // ==/SunnyMod==
 
 const carStyles = ['sedan', 'hatch', 'van', 'pickup', 'sports', 'taxi', 'police', 'gang-van', 'bus', 'jeep'];
@@ -46,6 +46,9 @@ async function executeSpawn({ id, type, population, count, atPlayer }) {
   }
 
   const object = type === 'object';
+  if (!population && !object && !hooks.supportsRoadVehicleSpawn) {
+    return { error: 'Vehicle spawning requires Unity Hook API 1.2.48 or newer.' };
+  }
   const label = population ? (type === 'npc' ? 'pedestrians' : 'traffic cars')
     : `${object ? 'objects' : 'vehicles'} with ID ${id}`;
   let spawned = 0;
@@ -153,3 +156,79 @@ api.commands.register('spawn', async ([action, ...args]) => {
   pending = undefined;
   return executeSpawn(request);
 }, 'spawn vehicles, pedestrians, traffic, or objects');
+
+const flightKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight']);
+const heldFlightKeys = new Set();
+let flight;
+let flightFrame;
+let flightNoclip = false;
+let previousFlightFrame;
+
+function stopFlight() {
+  const previous = flight;
+  flight = undefined;
+  cancelAnimationFrame(flightFrame);
+  heldFlightKeys.clear();
+  previous?.dispose();
+}
+
+function moveFlight(timestamp) {
+  try {
+    if (!flight?.isLive()) {
+      stopFlight();
+      return;
+    }
+    const dt = previousFlightFrame === undefined ? 0 : Math.min((timestamp - previousFlightFrame) / 1000, 0.05);
+    previousFlightFrame = timestamp;
+    const strafe = Number(heldFlightKeys.has('KeyD')) - Number(heldFlightKeys.has('KeyA'));
+    const forward = Number(heldFlightKeys.has('KeyW')) - Number(heldFlightKeys.has('KeyS'));
+    const vertical = Number(heldFlightKeys.has('Space')) -
+      Number(heldFlightKeys.has('ControlLeft') || heldFlightKeys.has('ControlRight'));
+    const fast = heldFlightKeys.has('ShiftLeft') || heldFlightKeys.has('ShiftRight');
+    if (strafe || forward || vertical) flight.step(strafe, vertical, forward, dt * (fast ? 28 : 12));
+    flightFrame = requestAnimationFrame(moveFlight);
+  } catch (error) {
+    stopFlight();
+    api.ui.message(error.message, 'error');
+  }
+}
+
+window.addEventListener('keydown', (event) => {
+  if (flight && flightKeys.has(event.code) && !event.metaKey && !event.defaultPrevented) {
+    heldFlightKeys.add(event.code);
+  }
+}, true);
+window.addEventListener('keyup', (event) => heldFlightKeys.delete(event.code), true);
+window.addEventListener('blur', () => heldFlightKeys.clear());
+window.addEventListener('pagehide', stopFlight);
+
+api.commands.register('fly', ([action, ...extra]) => {
+  action = action?.toLowerCase();
+  if (extra.length || (action && action !== 'noclip' && action !== 'off')) {
+    return { error: 'Usage: /fly [noclip | off]' };
+  }
+  if (flight && !flight.isLive()) stopFlight();
+  const noclip = action === 'noclip';
+  if (action === 'off' || (flight && flightNoclip === noclip)) {
+    stopFlight();
+    return 'Flight off.';
+  }
+
+  if (!flight) {
+    let hooks;
+    api.events.emit('unity-hook-api:request', (value) => { hooks = value; });
+    if (!hooks?.createPlayerFlight) return { error: 'Flight requires Unity Hook API 1.2.47 or newer.' };
+    flight = hooks.createPlayerFlight();
+    previousFlightFrame = undefined;
+    flightFrame = requestAnimationFrame(moveFlight);
+  }
+  try {
+    flight.setNoclip(noclip);
+    flightNoclip = noclip;
+  } catch (error) {
+    stopFlight();
+    throw error;
+  }
+  return 'Flight on · ' + (noclip ? 'noclip' : 'collision enabled') +
+    ' · WASD move · Space up · Ctrl down · Shift faster · /fly off to stop';
+}, 'toggle player flight with optional noclip');

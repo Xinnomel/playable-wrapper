@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           obj-to-car
 // @name         OBJ to Car
-// @version      0.1.7
+// @version      0.1.8
 // @apiVersion   1
 // @dependencies commands-plus, unity-hook-api
 // @replaces     tuscan-house
@@ -380,8 +380,8 @@ const trafficModels = [];
 async function startTraffic() {
   let hooks;
   api.events.emit('unity-hook-api:request', (service) => { hooks = service; });
-  if (!hooks?.updateNewTrafficModels) {
-    issues.push('Traffic models require Unity Hook API 1.2.45 or newer.');
+  if (!hooks?.supportsCustomTrafficHijack) {
+    issues.push('Traffic models require Unity Hook API 1.2.48 or newer.');
     return;
   }
   const ready = [];
@@ -420,13 +420,7 @@ api.events.emit('commands-plus:request', (commands) => {
       commands.registerVehicle(options.id, async ({ spawnBaseVehicle }) => {
         let hooks;
         api.events.emit('unity-hook-api:request', (service) => { hooks = service; });
-        if (!hooks?.prepareCustomVehicle) throw new Error('OBJ to Car requires Unity Hook API 1.2.40 or newer.');
-        if ((options.seatOffset.some(Boolean) || options.wheels.length) && !hooks.supportsCustomWheels) {
-          throw new Error('Seat offsets and wheels require Unity Hook API 1.2.42 or newer.');
-        }
-        if (options.wheels.length && !hooks.supportsCustomWheelSteering) {
-          throw new Error('Wheel steering requires Unity Hook API 1.2.43 or newer.');
-        }
+        if (!hooks?.supportsCustomTrafficHijack) throw new Error('OBJ to Car requires Unity Hook API 1.2.48 or newer.');
         let parts;
         try { parts = await load(); }
         catch (error) { throw new Error(folder + ' — ' + error.message); }

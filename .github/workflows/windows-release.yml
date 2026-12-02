@@ -34,9 +34,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not read app.asar.' }
           if ($asar -match '^[\\/]game([\\/]|$)') { throw 'app.asar contains game files.' }
           if (Test-Path dist/win-unpacked/resources/game) { throw 'resources contains game files.' }
-          if (!(Test-Path dist/win-unpacked/resources/optional-mods/shader-loader.js)) { throw 'Optional Shader Loader is missing.' }
+          if (!($asar -match '^[\\/]mod-catalog\.js$')) { throw 'The mod catalog downloader is missing.' }
+          if (Test-Path dist/win-unpacked/resources/optional-mods) { throw 'Optional mods must be downloaded from the catalog.' }
+          if (!(Test-Path dist/win-unpacked/resources/starter-mods/speedrun.js)) { throw 'The starter mods are missing.' }
           if (Test-Path dist/win-unpacked/resources/starter-mods/shader-loader.js) { throw 'Shader Loader must be optional.' }
-          if (!(Test-Path dist/win-unpacked/resources/optional-mods/cinematic.js)) { throw 'Optional Cinematic mod is missing.' }
           if (Test-Path dist/win-unpacked/resources/starter-mods/cinematic.js) { throw 'Cinematic must be optional.' }
           if (Get-ChildItem dist/win-unpacked/resources -Recurse -Filter Sunset.zip) { throw 'Sunset must be distributed separately.' }
           $feed = Get-Content dist/win-unpacked/resources/app-update.yml -Raw

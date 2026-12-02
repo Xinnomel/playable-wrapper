@@ -1,6 +1,6 @@
 {
   "name": "playable-wrapper",
-  "version": "1.1.5",
+  "version": "1.1.7",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -35,13 +35,11 @@
       "main.js",
       "preload.js",
       "modhost.js",
-      "shaderpack-store.js",
+      "mod-catalog.js",
       "modloader.js",
       "ytgame-shim.js",
       "fetch-game.js",
       "setup/**/*",
-      "speedrun-replays.js",
-      "multiplayer-connection.js",
       "!game{,/**}",
       "!game.zip"
     ],
@@ -52,21 +50,6 @@
         "filter": [
           "*.js",
           "!cinematic.js"
-        ]
-      },
-      {
-        "from": "optional-mods",
-        "to": "optional-mods",
-        "filter": [
-          "ghosts-api.js",
-          "replay.js",
-          "multiplayer.js",
-          "shader-loader.js",
-          "cinematic.js",
-          "unity-hook-api.js",
-          "ui-customization.js",
-          "commands-plus.js",
-          "obj-to-car.js"
         ]
       }
     ]

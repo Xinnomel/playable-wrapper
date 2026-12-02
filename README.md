@@ -21,27 +21,16 @@ Edit, replace, or remove files there, then restart the wrapper. Updates to the w
 leave your installed mods alone. You can share a mod update as a single `.js` file
 without building or releasing a new wrapper.*
 
-### OBJ to Car and Commands+
+### Better Mouse Lock and Better Cars
 
-Copy `obj-to-car.js`, `commands-plus.js`, and `unity-hook-api.js` from
-`resources/optional-mods/` into your personal mods folder. OBJ to Car
-requires wrapper 1.1.5 for per-car asset folders.
-
-Launch once to create `config/obj-to-car/template.json`. Create a subfolder
-for each car and put its OBJ, MTL, textures, and settings JSON there. Copy the
-template as a starting point. If the subfolder contains several JSON files,
-name the settings file `car.json`. Use paths relative to that car's folder.
-
-Reload the game and run `/objcar` to check your cars or `/spawn <id>` to spawn
-one. Set `"traffic": true` to include that model in the random selection for
-new ambient traffic. Wheel meshes can spin and steer when their OBJ group
-or object names are listed in the settings.
+Download **Better Mouse Lock** with `/mods download`, run
+`/mods disable mouse-lock`, then restart. Better Cars is also available in the
+catalog. The downloader installs Unity Hook API as a dependency for both.
 
 ### UI Customization
 
-Copy `ui-customization.js` and `unity-hook-api.js` from
-`resources/optional-mods/` into your personal mods folder. On the mod's
-first game load, the wrapper creates `config/ui-customization/` next to
+Download **UI Customization** with `/mods download` and restart the wrapper.
+On the mod's first game load, the wrapper creates `config/ui-customization/` next to
 `mods/` and `shaderpacks/`. Edit the JSON for the UI element you want to
 change, then restart the game.
 
@@ -59,10 +48,29 @@ entry in `mod.json` and a matching `defaults/example.json`. The wrapper seeds
 The mod script receives parsed values in `modSettings.settings` and any
 read errors in `modSettings.errors`.
 
+### Downloading and updating mods
+
+Start the wrapper with `--commands` and run `/mods download`. The catalog
+shows available mods, installed versions, and updates, including updates to
+the starter mods. Download or update a mod and restart to apply it. The
+installer fetches its dependencies and keeps saves, config, and enable/disable
+preferences in place.
+
+Optional mods ship through the catalog. If you already have Multiplayer,
+Shader Loader, or Replay installed, use **Update** to install its helper in
+`mods/host/`. Helpers can be updated independently of the wrapper and load
+only when their associated mod is enabled. The wrapper can still seed the
+starter mods on a fresh install with no internet connection.
+
+To publish the catalog, run `node build/export-mod-catalog.js <empty-directory>`
+and commit the generated `catalog.json`, `mods/`, and `host/` together to
+`Xinnomel/sunny-bay-mods` on `main`. Bump a mod's header version when shipping
+a changed mod script. The wrapper verifies file hashes and mod metadata before
+writing downloads.
+
 ### Shaderpacks
 
-Copy `shader-loader.js` from the installed app’s `resources/optional-mods/`
-into the folder opened by `/mods folder`. Restart with `--commands`, run
+Download **Shader Loader** with `/mods download` and restart the wrapper. Run
 `/shaders folder`, and put your shaderpack ZIP in that directory without
 extracting it. Restart again to load it. Shaderpacks are distributed separately.
 
@@ -99,12 +107,9 @@ Human's note; the debug menu isn't exceedingly useful like it is in Minecraft fo
 
 ### Speedrun replays
 
-Copy both `ghosts-api.js` and `replay.js` from `optional-mods/` into your
-personal mods folder. The Windows installer includes both under
-`resources/optional-mods/`. If you still have `replay-probe.js`, remove it
-when upgrading. Existing installs also need the updated `speedrun.js` from
-`mods/` in the repo or `resources/starter-mods/` in the installed app.
-Restart the wrapper after copying the files.
+Download **Replay** with `/mods download` to install it and Ghosts API.
+Update **Speedrun** from the same catalog if an update is available.
+Restart the wrapper after downloading the mods.
 
 Replay uses Ghosts API for actor sampling, models, animation, and rendering.
 Existing JSON files, best ghosts, car models, and wall settings carry over.
@@ -120,8 +125,8 @@ flag enables speedrun mode. Ghosts API currently supports one Sunny Bay build.
 
 ### Private multiplayer ghosts
 
-Install `ghosts-api.js` and `multiplayer.js` from `optional-mods/` into your
-personal mods folder and restart with `--multiplayer` or `--commands`.
+Download **Multiplayer ghosts** with `/mods download` and restart with
+`--multiplayer` or `--commands`.
 All players need the same supported game build. For rooms with up to four players, everyone needs Multiplayer 1.2.0 or newer.
 
 1. One player enters `/mp host`. The room code is copied to their clipboard

@@ -1,7 +1,7 @@
 // ==SunnyMod==
 // @id           ghosts-api
 // @name         Ghosts API
-// @version      1.1.0
+// @version      1.1.1
 // @apiVersion   1
 // @description  Samples local actors and renders collision-free ghosts for other mods.
 // @dependencies unity-hook-api
@@ -85,6 +85,7 @@ const SOLID_VEHICLE_FALLBACK = {
     8,9,10, 8,10,11,
   ),
 };
+const PLAYER_GHOST_SCALE = 0.92;
 const PLAYER_EDGES = [[0,1],[1,2],[2,3],[1,4],[4,5],[5,6],[4,7],[7,8],[2,9],[2,10],[9,11],[11,10]];
 const WALKING_POINTS = [
   [0,1.4,0],[0,1.2,0],[-0.22,1.1,0],[-0.32,0.75,0],[0,0.75,0],[-0.16,0.4,0],
@@ -118,9 +119,9 @@ function worldPoint({ position, rotation }, [x, y, z]) {
   ];
 }
 
-function drawShape(ctx, points, edges, transform, project, color) {
+function drawShape(ctx, points, edges, transform, project, color, scale = 1) {
   if (!transform) return;
-  const projected = points.map((point) => project(worldPoint(transform, point)));
+  const projected = points.map(([x, y, z]) => project(worldPoint(transform, [x * scale, y * scale, z * scale])));
   ctx.beginPath();
   for (const [a, b] of edges) {
     if (!projected[a] || !projected[b]) continue;
@@ -186,13 +187,15 @@ function drawGhost(ghost, a, b, fraction, timestamp) {
       const visible = playerVisible(ghost, player, a.inVehicle, camera, scratch, timestamp);
       if (visible) {
         if (!drawAnimatedPlayer(ghost, a, b, playerFraction, player, camera, scratch, rect, width, height)) {
-          drawShape(context, a.inVehicle ? SEATED_POINTS : WALKING_POINTS, PLAYER_EDGES, player, project, ghost.playerColor || '#ffd580');
+          const points = a.inVehicle ? SEATED_POINTS : WALKING_POINTS;
+          drawShape(context, points, PLAYER_EDGES, player,
+            project, ghost.playerColor || '#ffd580', PLAYER_GHOST_SCALE);
         }
       } else if (ghost.player) {
         drawCar(ghost.player.overlay, null, camera, scratch, rect, width, height);
       }
       if (!ghost.playerLabel) return;
-      const anchor = projectRaw(worldPoint(player, [0, a.inVehicle ? 1.45 : 1.75, 0]));
+      const anchor = projectRaw(worldPoint(player, [0, (a.inVehicle ? 1.45 : 1.75) * PLAYER_GHOST_SCALE, 0]));
       if (!anchor || anchor[2] <= 0.1) return 'behind camera';
       const [x, y] = anchor;
       if (x < 0 || y < 0 || x > rect.width || y > rect.height) return 'off-screen';
@@ -518,7 +521,7 @@ function skinFrame(skin, packedBones) {
       if (!weight) continue;
       const offset = skin.packed[j + 4 + k] * 12;
       for (let row = 0; row < 3; row++) {
-        out[i + row] += weight * (x * matrices[offset + row] + y * matrices[offset + 3 + row] +
+        out[i + row] += weight * PLAYER_GHOST_SCALE * (x * matrices[offset + row] + y * matrices[offset + 3 + row] +
           z * matrices[offset + 6 + row] + matrices[offset + 9 + row]);
       }
     }
